@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>AI 帖子分析师 · 验收测试页</title>
+<style>
+  body { font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; background:#0f1216; color:#e7e9ea; padding:24px; }
+  h1 { font-size:18px; color:#7c5cff; }
+  .note { color:#8b959e; font-size:13px; margin-bottom:18px; }
+  #log { white-space:pre-wrap; font-size:12.5px; color:#9aa4ad; margin-top:16px;
+         border:1px solid #2f3336; border-radius:8px; padding:10px; }
+</style>
+</head>
+<body>
+<h1>AI 帖子分析师 · 验收测试页</h1>
+<div class="note">
+  这是一个 http 页面，用来在真实浏览器里跑完整的「抓取 → 拼 prompt → 调本机 magpie → 流式渲染」链路。
+  页面数据由 X 真实抓取结果注入（见 fixture.js）。
+</div>
+<div id="log">等待注入…</div>
+<script src="./fixture.js"></script>
+</body>
+</html>
