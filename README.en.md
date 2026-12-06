@@ -160,6 +160,18 @@ Hit **Digest today** (or *Digest this day*) and the script condenses every compl
 
 This is a **review list for you** — not an article written on your behalf.
 
+### What this script does not do
+
+**Does**: queue in background (snapshot → queue → analyse) · a quiet badge when something finishes · group by day · digest the day · export.
+
+**Does not** (deliberately out of scope):
+- turn a day's reading into "your own take"
+- write a publishable post for you
+- produce drafts, outlines, or topic suggestions
+- express an opinion on your behalf
+
+The digest is only **putting the day's material side by side**, plus **exporting it as one Markdown file**. What you do with it after that is yours.
+
 ### Export
 
 | Button | What you get |
