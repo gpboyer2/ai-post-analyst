@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0625
+// @version      2026.12.0633
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -30,11 +30,17 @@
  * ── 这个脚本做什么、不做什么 ─────────────────────────────────────
  *
  * 做：
- *   1. 丢进后台   点一条帖子或一条评论 → 抓快照 → 排队 → 后台分析
+ *   1. 点一下就分析  点一条帖子或一条评论 → 抓快照 → 开始分析（可并发多条）
  *   2. 小通知     分析完成/失败，右下角一个安静的角标
  *   3. 按天分组   每一天一块，条目按天归类
  *   4. 汇总       把当天的条目汇成一份清单（清单 / 需留意的说法 / 矛盾 / 缺口）
  *   5. 导出       当天 Markdown、全部 Markdown、JSON
+ *
+ * 关于「后台」：
+ *   用户逛着帖、到处看，不可能一直开着弹窗。所以分析必须能在
+ *   用户不看的时候自己跑完 —— 但这是**实现细节**，不是用户概念。
+ *   用户界面里不出现「丢进后台」这种词，用户只需要知道：
+ *   *我点了，它在分析；出结果了提醒我，想看就看。*
  *
  * 不做（明确划出范围）：
  *   · 不把一天的内容「化为己有」
@@ -95,7 +101,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0625',
+    VERSION: '2026.12.0633',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -117,7 +123,9 @@
     },
 
     // ---- 抓取上限 ----
-    MAX_COMMENTS: 80,        // 送进 prompt 的评论条数上限
+    MAX_COMMENTS: 80,
+    /** 同时分析几条。用户逛着帖可能一口气点三四条，不该排队等 */
+    MAX_CONCURRENT: 3,        // 送进 prompt 的评论条数上限
     MAX_COMMENT_CHARS: 600,   // 单条评论最多多少字
     MAX_POST_CHARS: 12000,    // 主帖正文最多多少字
     AUTO_SCROLL_COMMENTS: 3, // 自动下滚几次以加载更多评论
@@ -762,17 +770,43 @@
     },
 
     /** 写入某个条目（按 id 合并） */
+    /**
+     * 写一条。
+     *
+     * 并发安全：写之前**重新读一次**，把这一瞬间别人加的条目也带上。
+     * 否则用户一口气点四条时，四次写会互相覆盖 —— 库里最后只剩一条，
+     * 其他的既不在队列里、也不在库里，等于凭空消失。
+     */
+    /**
+     * 写操作的串行队列。
+     *
+     * 用户可能一口气点好几条，几个写操作几乎同时发生。
+     * 「读-改-写」在并发下会互相覆盖（后写的把先写的抹掉）。
+     * 把所有写排成一条链，一次只做一步，就没这个问题了。
+     */
+    _writeChain: Promise.resolve(),
+
+    /** 把一个写操作排进队列 */
+    _serial(fn) {
+      const next = Vault._writeChain.then(fn, fn);
+      Vault._writeChain = next.then(() => {}, () => {});
+      return next;
+    },
+
     put(entry) {
-      const day = entry.day || Vault.todayKey();
-      const list = Vault.day(day);
-      const idx = list.findIndex(e => e.id === entry.id);
-      if (idx === -1) {
-        list.unshift(entry);
-      } else {
-        list[idx] = Object.assign({}, list[idx], entry);
-      }
-      Store.set(Vault.DAY_KEY + day, list);
-      return entry;
+      // 整个「读-改-写」在队列里跑，别的写插不进来
+      return Vault._serial(() => {
+        const day = entry.day || Vault.todayKey();
+        const list = Vault.day(day);
+        const idx = list.findIndex(e => e.id === entry.id);
+        if (idx === -1) {
+          list.unshift(entry);
+        } else {
+          list[idx] = Object.assign({}, list[idx], entry);
+        }
+        Store.set(Vault.DAY_KEY + day, list);
+        return entry;
+      });
     },
 
     /** 按 id 找条目（跨天） */
@@ -797,20 +831,31 @@
      * 所以这里两边一起改。
      */
     update(id, patch) {
-      const hit = Vault.find(id);
-      if (!hit) {
-        return null;
-      }
-      const merged = Object.assign({}, hit, patch);
-      Vault.put(merged);
-      // 同步队列里的那一份
-      const q = Vault.queue();
-      const qi = q.findIndex(e => e.id === id);
-      if (qi !== -1) {
-        q[qi] = Object.assign({}, q[qi], patch);
-        Vault.setQueue(q);
-      }
-      return merged;
+      // 整个「读-改-写（库 + 队列）」在队列里跑
+      return Vault._serial(() => {
+        const hit = Vault.find(id);
+        if (!hit) {
+          return null;
+        }
+        const merged = Object.assign({}, hit, patch);
+        const day = merged.day || Vault.todayKey();
+        const list = Vault.day(day);
+        const idx = list.findIndex(e => e.id === id);
+        if (idx === -1) {
+          list.unshift(merged);
+        } else {
+          list[idx] = Object.assign({}, list[idx], merged);
+        }
+        Store.set(Vault.DAY_KEY + day, list);
+        // 同步队列里的那一份
+        const q = Vault.queue();
+        const qi = q.findIndex(e => e.id === id);
+        if (qi !== -1) {
+          q[qi] = Object.assign({}, q[qi], patch);
+          Vault.setQueue(q);
+        }
+        return merged;
+      });
     },
 
     /**
@@ -904,11 +949,23 @@
       Store.set(Vault.QUEUE_KEY, list);
     },
 
+    /**
+     * 入队。
+     *
+     * 注意：这里必须**合并写**，不能直接「读出来 → push → 写回去」。
+     * 因为用户可能一口气点好几条，几个提交几乎同时发生 ——
+     * 那样它们会都读到同一份旧队列，后写的把先写的覆盖掉，
+     * 结果只有一条进了队列（其余的在库里但永远排不上）。
+     */
     enqueue(entry) {
-      const list = Vault.queue();
-      list.push(entry);
-      Vault.setQueue(list);
-      return entry;
+      return Vault._serial(() => {
+        const list = Vault.queue();
+        if (!list.find(e => e.id === entry.id)) {
+          list.push(entry);
+        }
+        Vault.setQueue(list);
+        return entry;
+      });
     },
 
     dequeue(id) {
@@ -946,7 +1003,8 @@
       autoScroll: CONFIG.AUTO_SCROLL_COMMENTS,
       notifyEnabled: true,
       rowTop: 0,
-      activePreset: 'builtin-factcheck'
+      activePreset: 'builtin-factcheck',
+      concurrency: CONFIG.MAX_CONCURRENT
     },
     load() {
       const d = Settings.DEFAULTS;
@@ -962,7 +1020,8 @@
         autoScroll: Store.get('autoScroll', d.autoScroll),
         notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false,
         rowTop: Number(Store.get('rowTop', d.rowTop)) || 0,
-        activePreset: Store.get('activePreset', d.activePreset) || d.activePreset
+        activePreset: Store.get('activePreset', d.activePreset) || d.activePreset,
+        concurrency: Number(Store.get('concurrency', d.concurrency)) || d.concurrency
       };
       return s;
     },
@@ -2201,14 +2260,75 @@
 
   /** 抓取当前页面的帖子与评论 */
   const Capture = {
+    /**
+     * 抓取的互斥锁。
+     *
+     * 下滚加载评论是**全局副作用** —— 一次只能有一个在滚，
+     * 否则两个抓取互相把页面滚回顶部，抓到的都是错的。
+     * 所以：并发提交没问题，但**抓取阶段排队**。
+     */
+    _lock: null,
+
+    /** 拿锁（等前面那个抓完） */
+    async lock() {
+      const prev = Capture._lock;
+      let release;
+      Capture._lock = new Promise(r => { release = r; });
+      if (prev) {
+        await prev;
+      }
+      return () => release();
+    },
+
     /** 下滚加载更多评论（小红书评论区是懒加载的） */
+    /**
+     * 下滚加载更多评论。
+     *
+     * 小红书：评论区在整页里懒加载，只能滚页面。
+     * X：评论区是**独立的滚动容器**，而且详情页下面的推荐流会无限加载 ——
+     *   滚整页会把推荐流也拉出来（按钮数量暴涨、还抓错东西）。
+     *   所以 X 要滚评论区那个容器，不是页面。
+     */
     async scrollForComments(rounds) {
       const times = Number(rounds) || 0;
-      for (let i = 0; i < times; i++) {
-        window.scrollBy(0, Math.max(600, Math.floor(window.innerHeight * 0.9)));
-        await new Promise(resolve => setTimeout(resolve, 1200));
+      if (times <= 0) {
+        return;
       }
-      window.scrollTo(0, 0);
+      const y0 = window.scrollY;
+
+      // X：找评论区自己的滚动容器
+      let scroller = null;
+      if (PLATFORM === 'x') {
+        const cands = [
+          'div[aria-label*="Post timeline"]',
+          '[data-testid="conversationView"] div[style*="overflow"]',
+          'article ~ div [style*="overflow-y"]'
+        ];
+        for (const sel of cands) {
+          const el = document.querySelector(sel);
+          if (el && el.scrollHeight > el.clientHeight + 40) {
+            scroller = el;
+            break;
+          }
+        }
+      }
+
+      if (scroller) {
+        // 滚容器：不影响页面，也不会触发推荐流加载
+        const step = Math.max(400, Math.floor(scroller.clientHeight * 0.9));
+        for (let i = 0; i < times; i++) {
+          scroller.scrollTop += step;
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        scroller.scrollTop = 0;
+      } else {
+        // 滚页面（小红书 / 找不到容器时）
+        for (let i = 0; i < times; i++) {
+          window.scrollBy(0, Math.max(600, Math.floor(window.innerHeight * 0.9)));
+          await new Promise(resolve => setTimeout(resolve, 1200));
+        }
+        window.scrollTo(0, y0);
+      }
       await new Promise(resolve => setTimeout(resolve, 400));
     },
 
@@ -2217,42 +2337,56 @@
      * focusEl：用户点了哪条帖子/评论的 ✦ 按钮（DOM 节点）。
      *           给了就以它为焦点，并把父帖与同层讨论一起带上。
      */
-    async run(focusEl) {
+    async run(focusEl, unitId) {
       const adapter = Adapter.get();
       const settings = Settings.load();
-      if (settings.autoScroll) {
-        await this.scrollForComments(settings.autoScroll);
-      }
-      const parsed = adapter.parse(focusEl);
-      const comments = (parsed.comments || []).slice(0, settings.maxComments);
-      // 焦点单元的稳定标识：按钮上有 data-apa-for，直接读
-      let unitId = '';
-      if (focusEl) {
-        const btn = focusEl.closest ? focusEl.closest('.' + Marks.MARK_CLASS) : null;
-        if (btn) {
-          unitId = btn.getAttribute('data-apa-for') || '';
+      // 只有「要下滚」时才需要互斥 —— 下滚是全局副作用，
+      // 两个同时滚会互相把页面滚回去，抓到错的东西。
+      // X 的评论是渲染好的（一次就给全），不滚，所以不加锁、真正并发。
+      const needScroll = !!settings.autoScroll && PLATFORM === 'xhs';
+      const release = needScroll ? await Capture.lock() : null;
+      try {
+        if (needScroll) {
+          await this.scrollForComments(settings.autoScroll);
+        }
+        const parsed = adapter.parse(focusEl);
+        const comments = (parsed.comments || []).slice(0, settings.maxComments);
+        // 焦点单元的稳定标识。
+        // 优先用调用方直接给的 unitId —— 从 DOM 反查不可靠：
+        // unit.el 是文章本身，按钮是它的**子节点**，
+        // closest('.apa-mark') 往上找是找不到的。
+        let uid = unitId || '';
+        if (!uid && focusEl) {
+          const btn = focusEl.closest ? focusEl.closest('.' + Marks.MARK_CLASS) : null;
+          if (btn) {
+            uid = btn.getAttribute('data-apa-for') || '';
+          }
+        }
+        if (!uid) {
+          // 没点具体某条 → 用主帖的标识
+          const rootBtn = document.querySelector('.' + Marks.MARK_CLASS + '[data-apa-for]');
+          if (rootBtn) {
+            uid = rootBtn.getAttribute('data-apa-for') || '';
+          }
+        }
+        return {
+          platform: adapter.platform,
+          url: location.href,
+          account: adapter.currentAccount(),
+          browserState: adapter.browserState(),
+          unitId: uid,
+          post: parsed.post,
+          comments: comments,
+          focus: parsed.focus || null,
+          context: parsed.context || null,
+          // 详情页=对话页（有评论区上下文）；发现页卡片=不是
+          isConversation: parsed.isConversation !== false
+        };
+      } finally {
+        if (release) {
+          release();
         }
       }
-      if (!unitId) {
-        // 没点具体某条 → 用主帖的标识
-        const rootBtn = document.querySelector('.' + Marks.MARK_CLASS + '[data-apa-for]');
-        if (rootBtn) {
-          unitId = rootBtn.getAttribute('data-apa-for') || '';
-        }
-      }
-      return {
-        platform: adapter.platform,
-        url: location.href,
-        account: adapter.currentAccount(),
-        browserState: adapter.browserState(),
-        unitId: unitId,
-        post: parsed.post,
-        comments: comments,
-        focus: parsed.focus || null,
-        context: parsed.context || null,
-        // 详情页=对话页（有评论区上下文）；发现页卡片=不是
-        isConversation: parsed.isConversation !== false
-      };
     }
   };
 
@@ -2428,19 +2562,26 @@
       return hit ? hit : null;
     },
 
-    /** 设状态。done 时把 entryId 记上，点了能跳回知识库 */
+    /**
+     * 设状态。done 时把 entryId 记上，点了能跳回知识库。
+     *
+     * 并发安全：几个分析同时完成时，读-改-写会互相覆盖
+     * （后写的把先写的状态抹掉，那条帖子的图标就永远停在旧状态）。
+     */
     set(unitId, state, entryId) {
       if (!unitId) {
         return null;
       }
-      const map = Status.all();
-      map[unitId] = {
-        state: state,
-        entryId: entryId || (map[unitId] && map[unitId].entryId) || '',
-        at: Date.now()
-      };
-      Store.set(Status.KEY, map);
-      return map[unitId];
+      return Vault._serial(() => {
+        const map = Status.all();
+        map[unitId] = {
+          state: state,
+          entryId: entryId || (map[unitId] && map[unitId].entryId) || '',
+          at: Date.now()
+        };
+        Store.set(Status.KEY, map);
+        return map[unitId];
+      });
     },
 
     clear(unitId) {
@@ -2459,7 +2600,10 @@
   // ==================================================================
   // 3.6 后台队列执行器
   // ------------------------------------------------------------------
-  // 「丢进后台，然后接着刷」这件事的技术实现：
+  // 「点一下就分析、然后接着逛」这件事的技术实现：
+  //
+  // 注意：**「后台」是实现细节，不是用户概念。**
+  // 用户界面里不出现「丢进后台」这类词；用户只想知道"我点了，它在分析"。
   //
   //   1. 入队时立刻抓快照（页面马上就没了，必须先存下来）
   //   2. 队列串行执行（一次一个），不跟用户当前操作抢资源
@@ -2470,8 +2614,8 @@
   // 所以：不弹模态框、不抢焦点、不改当前页面。
   // ==================================================================
   const Worker = {
-    running: false,
-    current: null,
+    /** 正在跑的任务：entryId → {startedAt} */
+    active: {},
     lastError: '',
     notify: null,   // UI 注入的通知回调
 
@@ -2557,7 +2701,7 @@
       }
 
       Vault.put(entry);
-      Vault.enqueue(entry);
+      await Vault.enqueue(entry);
       // 按钮立刻变成「排队中」
       if (snapshot.unitId) {
         Status.set(snapshot.unitId, 'queued', entry.id);
@@ -2569,7 +2713,11 @@
     },
 
     /**
-     * 队列泵：没事就取一条来跑。
+     * 调度器：能同时跑几个就跑几个。
+     *
+     * 用户逛着帖，看到想分析的就点一下 —— 一次点三四条很常见。
+     * 所以这里**不是排队等**，而是**并发跑**：
+     * 每来一条就起一个任务，最多同时 CONFIG.MAX_CONCURRENT 个。
      *
      * 先清僵死：如果有条目卡在 running（上次页面没关干净、
      * 或上一轮超时没释放），把它放回 queued，否则它会永远占着位置，
@@ -2577,15 +2725,26 @@
      */
     pump() {
       Worker.requeueStuck();
-      if (Worker.running) {
-        return;
+      const limit = Math.max(1, Number(Settings.load().concurrency) || CONFIG.MAX_CONCURRENT);
+      // ⚠️ 用队列快照遍历，不要用 while + nextQueued()。
+      // 原因：Vault.update 是异步的（排进写队列），此刻队列里的 status
+      // 还没变成 running，nextQueued() 会反复返回同一条 —— 那个 while
+      // 会变成死循环把页面卡死。用快照 + Worker.active 同步占位就没这问题。
+      const q = Vault.queue();
+      for (let i = 0; i < q.length; i++) {
+        if (Object.keys(Worker.active).length >= limit) {
+          break;
+        }
+        const e = q[i];
+        if (e.status === 'queued' && !Worker.active[e.id]) {
+          Worker.startOne(e);
+        }
       }
-      const next = Vault.nextQueued();
-      if (!next) {
-        return;
-      }
-      Worker.running = true;
-      Worker.current = next.id;
+    },
+
+    /** 起一个分析任务 */
+    startOne(next) {
+      Worker.active[next.id] = { startedAt: Date.now() };
       Vault.update(next.id, { status: 'running', startedAt: Date.now() });
       // 按钮变成「分析中」
       const runUnitId = next.snapshot && next.snapshot.unitId;
@@ -2630,15 +2789,14 @@
         })
         .then(() => {
           // 用 then 的第二个参数兜底：catch 已经处理过错误，
-          // 这里再兜一层，确保 running 一定会被释放。
+          // 这里再兜一层，确保这个任务一定会被释放。
         }, () => {
           // 忽略（上面的 catch 已处理）
         })
         .then(() => {
-          Worker.running = false;
-          Worker.current = null;
-          // 继续下一条
-          setTimeout(() => Worker.pump(), 400);
+          // 释放这个任务，然后看看还有没有能接着跑的
+          delete Worker.active[next.id];
+          setTimeout(() => Worker.pump(), 200);
         });
     },
 
@@ -3639,7 +3797,7 @@
         if (e.snapshot && e.snapshot.url) {
           out.push('- 地址：' + e.snapshot.url);
         }
-        out.push('- 状态：' + ({ queued: '排队中', running: '分析中', done: '已完成', failed: '失败' }[e.status] || e.status)
+        out.push('- 状态：' + ({ queued: '准备中', running: '分析中', done: '已完成', failed: '失败' }[e.status] || e.status)
           + (e.error ? '（' + e.error + '）' : ''));
         out.push('');
         if (e.analysis) {
@@ -3923,7 +4081,7 @@
     .apa-mark.busy{color:var(--warn);border-color:var(--warn)}
 
     /* ---- 状态图标：一个帖子一个状态，一眼看得出来 ----
-       未分析 ✦ · 排队中 ◔ · 分析中 ⟳ · 已分析 ✓ · 失败 !
+       未分析 ✦ · 准备中 ◔ · 分析中 ⟳ · 已分析 ✓ · 失败 !
        已分析的用绿色实心，未分析是紫色描边，区别一眼可见。 */
     .apa-mark[data-state="queued"]{color:var(--warn);border-color:var(--warn)}
     .apa-mark[data-state="running"]{color:var(--warn);border-color:var(--warn)}
@@ -4109,8 +4267,8 @@
 
     /** 状态 → 提示文字 */
     LABEL: {
-      none: '未分析 · 点一下丢进后台',
-      queued: '已排队，等后台处理',
+      none: '未分析 · 点一下分析',
+      queued: '准备中…',
       running: '正在分析…',
       done: '已分析 · 点一下看结果',
       failed: '分析失败 · 点一下重试'
@@ -4212,7 +4370,8 @@
 
     /**
      * 点按钮：以该单元为焦点。
-     * 默认「丢进后台」—— 抓完快照就撒手，用户接着刷，后台自己分析。
+     * 默认就是「分析它」—— 抓完快照就撒手，用户接着逛，分析在后台自己跑。
+     * 「后台」只是实现细节，用户界面里不该出现这个词。
      * 需要立刻看结果时，用面板里的「立即分析」。
      */
     onClick(unit, btn) {
@@ -4230,14 +4389,12 @@
         return;
       }
 
-      // 还没分析过 → 抓快照丢进后台
-      if (UI.submitBusy) {
-        UI.toast('正在入队，稍等一下');
-        return;
-      }
+      // 还没分析过 → 抓快照，开始分析
       Marks.markActive(unit, btn);
       UI.open();
-      UI.submitToBackground(unit.el);
+      // 把 unit.id 一起传下去 —— 按钮的状态要靠它回写，
+      // 而 unit.el 是文章本身，从它身上反查不到按钮（按钮是它的子节点）。
+      UI.analyzeThis(unit.el, unit.id);
     },
 
     /** 高亮当前被选中的单元 */
@@ -4336,16 +4493,19 @@
       // 浮动球
       const float = DOM.create('div', { id: FLOAT_ID });
       float.innerHTML = [
-        '<button type="button" class="apa-btn apa-main" data-act="open" title="AI 帖子分析师">✦</button>',
-        '<button type="button" class="apa-btn" data-act="quick" title="一键分析当前帖子">⚡</button>'
+        '<button type="button" class="apa-btn apa-main" data-act="quick" title="分析当前这条帖子">✦</button>',
+        '<button type="button" class="apa-btn" data-act="open" title="打开面板 · 目录与结果">☰</button>'
       ].join('');
       DOM.mount(float);
       DOM.on(float.querySelector('[data-act="open"]'), 'click', () => this.open());
       DOM.on(float.querySelector('[data-act="quick"]'), 'click', () => {
-        // 浮动球 = 丢进后台（主帖）；要立刻看结果就点面板里的「立即分析」
+        // 点 ✦ 就分析当前这条 —— 用户不需要想「丢后台」还是「立即分析」
         Marks.markActive(null, null);
         this.open();
-        this.submitToBackground();
+        // 没点具体某条 → 用当前页主帖的标识
+        const rootBtn = document.querySelector('.' + Marks.MARK_CLASS + '[data-apa-for]');
+        const uid = rootBtn ? rootBtn.getAttribute('data-apa-for') : '';
+        this.analyzeThis(null, uid);
       });
       this.float = float;
 
@@ -4358,7 +4518,6 @@
         '    <div class="apa-title">✦ AI 帖子分析师</div>',
         '    <div class="apa-sub" data-el="sub">等待抓取</div>',
         '    <div class="apa-head-actions">',
-        '      <button type="button" data-act="submit" class="primary">丢进后台</button>',
         '      <button type="button" data-act="vault">知识库</button>',
         '      <button type="button" data-act="verify" disabled>对抗式复核</button>',
         '      <button type="button" data-act="copy">复制</button>',
@@ -4383,7 +4542,8 @@
         '      </div>',
         '      <div class="apa-preview" data-el="previewBox"></div>',
         '      <div class="apa-out apa-scroll" data-el="out">',
-        '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它会抓下快照丢进后台，你接着刷，这里会实时出现模型的思考与输出</div>',
+        '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它就开始分析。<br>'
+          + '你接着逛就行 —— 结果出来会右上角提醒你，想看的时候随时点开。</div>',
         '      </div>',
         '    </div>',
         '  </div>',
@@ -4415,7 +4575,6 @@
         this.openFromToc(item.getAttribute('data-toc-entry'));
       });
 
-      DOM.on(root.querySelector('[data-act="submit"]'), 'click', () => this.submitToBackground());
       DOM.on(root.querySelector('[data-act="vault"]'), 'click', () => this.openPanel('vault'));
       DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
       DOM.on(root.querySelector('[data-act="copy"]'), 'click', () => {
@@ -4431,7 +4590,7 @@
       DOM.on(root.querySelector('[data-act="export"]'), 'click', () => this.exportResult());
       DOM.on(root.querySelector('[data-act="refresh"]'), 'click', async () => {
         // 只重新抓一次预览（不改抓取内容），不触发分析 ——
-        // 分析只有一条路径：点 ✦ → 丢进后台 → 实时看
+        // 分析只有一条路径：点 ✦ → 开始分析 → 实时看
         const focused = document.querySelector('.' + Marks.MARK_CLASS + '.on');
         const adapter = Adapter.get();
         let el = null;
@@ -4496,6 +4655,12 @@
     close() {
       if (this.root) {
         this.root.style.display = 'none';
+        // 取消实时订阅 —— 面板关了就不该再往里写。
+        // 分析本身在后台继续跑完，结果照样会存进知识库。
+        if (typeof this._unwatch === 'function') {
+          try { this._unwatch(); } catch (e) { /* 忽略 */ }
+          this._unwatch = null;
+        }
       }
     },
 
@@ -4537,8 +4702,8 @@
       const days = Vault.days();
       if (!days.length) {
         box.innerHTML = '<div class="apa-toc-empty">还没有分析过任何内容。<br><br>'
-          + '点页面上任意一条帖子或评论旁边的 ✦，它会抓下快照丢进后台，'
-          + '这里就会出现当天的目录。</div>';
+          + '逛到哪条想分析，就点那条旁边的 ✦。'
+          + '这里会按天列出你读过的每一条。</div>';
         return;
       }
 
@@ -4564,7 +4729,7 @@
         }
         list.forEach(e => {
           const isRead = !!e.read;
-          const stateLabel = { queued: '排队', running: '分析中', done: '', failed: '失败' }[e.status] || '';
+          const stateLabel = { queued: '准备中', running: '分析中', done: '', failed: '失败' }[e.status] || '';
           lines.push('<div class="apa-toc-item' + (isRead ? ' read' : '')
             + (this.currentEntryId === e.id ? ' on' : '') + '" data-toc-entry="' + e.id + '">');
           lines.push('<span class="apa-dot"></span>');
@@ -4699,7 +4864,7 @@
       lines.push('<div class="apa-vault-head">');
       lines.push('<div class="apa-vault-stats">');
       lines.push('<div><b>' + total + '</b><span>已沉淀</span></div>');
-      lines.push('<div><b>' + stats.queued + '</b><span>排队中</span></div>');
+      lines.push('<div><b>' + stats.queued + '</b><span>准备中</span></div>');
       lines.push('<div><b>' + stats.running + '</b><span>分析中</span></div>');
       lines.push('<div><b>' + stats.failed + '</b><span>失败</span></div>');
       lines.push('<div><b>' + days.length + '</b><span>天数</span></div>');
@@ -4713,8 +4878,9 @@
       lines.push('</div>');
 
       if (!days.length) {
-        lines.push('<div class="apa-empty">知识库还是空的。<br>刷到有意思的帖子，点它旁边的 ✦，再点「丢进后台」——'
-          + '脚本会抓下快照扔进队列，你接着刷，后台自己分析。</div>');
+        lines.push('<div class="apa-empty">知识库还是空的。<br>'
+          + '逛到有意思的帖子，点它旁边的 ✦ 就会开始分析 —— 你接着逛，'
+          + '结果出来会提醒你，这里按天列出你读过的每一条。</div>');
         box.innerHTML = lines.join('');
         this.bindVaultActions();
         return;
@@ -4753,7 +4919,7 @@
         // 条目列表
         lines.push('<div class="apa-vault-items">');
         list.forEach(e => {
-          const badge = { queued: '排队中', running: '分析中', done: '已完成', failed: '失败' }[e.status] || e.status;
+          const badge = { queued: '准备中', running: '分析中', done: '已完成', failed: '失败' }[e.status] || e.status;
           lines.push('<div class="apa-vault-item" data-entry="' + e.id + '">');
           lines.push('<div class="apa-vault-item-head">');
           lines.push('<span class="apa-badge apa-badge-' + e.status + '">' + badge + '</span>');
@@ -4908,10 +5074,20 @@
       } else {
         // 排队中 / 分析中 → 订阅实时输出
         this.switchTab('result');
-        out.innerHTML = '<div class="apa-empty">' + (hit.status === 'running' ? '正在分析…' : '排队中…')
+        out.innerHTML = '<div class="apa-empty">' + (hit.status === 'running' ? '正在分析…' : '准备中…')
           + '下面会实时出现模型的思考与输出</div>';
-        this.setStatus(hit.status === 'running' ? '正在分析…' : '排队中…');
-        this._unwatch = Worker.listen(entryId, (type, payload) => {
+        this.setStatus(hit.status === 'running' ? '正在分析…' : '准备中…');
+        // 取消上一个订阅（不然会一直累积，且旧回调还会乱改面板）
+        if (typeof this._unwatch === 'function') {
+          try { this._unwatch(); } catch (e) { /* 忽略 */ }
+          this._unwatch = null;
+        }
+        // 取消上一个订阅
+      if (typeof this._unwatch === 'function') {
+        try { this._unwatch(); } catch (e) { /* 忽略 */ }
+        this._unwatch = null;
+      }
+      this._unwatch = Worker.listen(entryId, (type, payload) => {
           if (type === 'delta') {
             const now = Date.now();
             if (now - (this._lastRender || 0) > 80) {
@@ -4965,37 +5141,36 @@
     },
 
     /**
-     * 丢进后台：抓快照 → 排队 → 立刻返回，不打扰当前浏览。
+     * 点一下就开始分析：抓快照 → 立刻返回，不打扰当前浏览。
      */
-    async submitToBackground(focusEl) {
-      if (this.submitBusy) {
-        return;
-      }
-      this.submitBusy = true;
+    /**
+     * 点一下就开始分析。
+     *
+     * **不互斥** —— 用户逛着帖可能一口气点三四条，
+     * 每次点击都要能立刻响应，而不是被上一次拦下。
+     * 抓取很快，并发提交没有风险。
+     */
+    async analyzeThis(focusEl, unitId) {
       this.setStatus('正在抓取快照…');
       try {
-        const data = await Capture.run(focusEl);
+        const data = await Capture.run(focusEl, unitId);
         const entry = await Worker.submit(data, { unitId: data.unitId });
-        const stats = Vault.queueStats();
-        this.toast('已丢进后台（队列 ' + stats.queued + ' 条），你接着刷');
-        this.setStatus('已在后台排队：' + Text.cut(entry.title || '', 30), 'ok');
-        this.setSub('队列 ' + stats.queued + ' 条待处理');
+        this.toast('开始分析了，你接着逛');
+        this.setStatus('正在分析：' + Text.cut(entry.title || '', 30), 'ok');
         // 立刻切过去看实时输出 ——
         // 用户点了 ✦ 就该马上看到东西在跑，而不是一个空面板。
         this.watchAnalysis(entry.id);
       } catch (error) {
         Logger.error(error);
-        this.toast('入队失败：' + error.message);
-        this.setStatus('入队失败：' + error.message, 'err');
-      } finally {
-        this.submitBusy = false;
+        this.toast('分析失败：' + error.message);
+        this.setStatus('分析失败：' + error.message, 'err');
       }
     },
 
     /**
      * 实时看某一条分析。
      *
-     * 不管那条现在是什么状态（排队中 / 分析中 / 已完成 / 失败），
+     * 不管那条现在是什么状态（准备中 / 分析中 / 已完成 / 失败），
      * 点了 ✦ 就来这里：打开面板、切到「分析结果」、
      * 订阅 Worker 的实时输出 —— 思考链和正文边跑边出。
      *
@@ -5033,7 +5208,7 @@
 
       // 排队中 / 分析中：订阅实时输出
       out.innerHTML = '<div class="apa-empty">' +
-        (hit.status === 'running' ? '正在分析…下面会实时出现模型的思考与输出' : '已排队，等待后台处理…下面会实时出现模型的思考与输出') +
+        (hit.status === 'running' ? '正在分析…下面会实时出现模型的思考与输出' : '准备中…下面会实时出现模型的思考与输出') +
         '</div>';
       this.setStatus(hit.status === 'running' ? '正在分析…' : '排队中…');
 
@@ -5217,12 +5392,15 @@
         '    <div class="hint">把帖子右上角那一排图标（收藏 / 下载 / ✦）整体上下挪。'
         + '0 = 与作者昵称同一水平线，往上为负、往下为正。三个图标永远同一行。'
         + '当前：<span class="apa-rowtop-val">' + (s.rowTop > 0 ? '+' : '') + (s.rowTop || 0) + ' px</span></div></div>',
-        '  <div class="apa-field"><label>后台通知</label>',
+        '  <div class="apa-field"><label>同时分析几条</label>',
+        '    <input type="number" data-set="concurrency" min="1" max="8" value="' + Text.escape(s.concurrency) + '">',
+        '    <div class="hint">逛着帖可能一口气点三四条，这里决定同时跑几个（1-8）。</div></div>',
+        '  <div class="apa-field"><label>完成提醒</label>',
         '    <select data-set="notifyEnabled">',
         '      <option value="1">开启（角标提示，不弹窗）</option>',
         '      <option value="0">关闭</option>',
         '    </select>',
-        '    <div class="hint">后台分析完成只在角标累加数字，不弹窗、不抢焦点</div></div>',
+        '    <div class="hint">分析完成只在角标累加数字，不弹窗、不抢焦点</div></div>',
         '  <div class="apa-field"><label>最多送入多少条评论</label>',
         '    <input type="number" data-set="maxComments" value="' + Text.escape(s.maxComments) + '"></div>',
         '  <div class="apa-field"><label>自动下滚加载评论次数</label>',
@@ -5396,7 +5574,7 @@
       DOM.on(box.querySelector('[data-act="set-close"]'), 'click', () => box.classList.remove('open'));
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
         const patch = {};
-        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'rowTop'];
+        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'rowTop', 'concurrency'];
         box.querySelectorAll('[data-set]').forEach(el => {
           const k = el.getAttribute('data-set');
           if (k === 'activePreset' || k === 'presetName') {
@@ -5525,10 +5703,10 @@
      *
      * 只有一条路径：抓快照 → 入队 → 实时看。
      * 没有「前台跑」和「后台跑」两套 —— 用户点 ✦ 之后看到的东西，
-     * 和他在面板里点「丢进后台」看到的完全一样。
+     * 和他在页面上点 ✦ 看到的完全一样。
      */
-    async analyze(focusEl) {
-      return this.submitToBackground(focusEl);
+    async analyze(focusEl, unitId) {
+      return this.analyzeThis(focusEl, unitId);
     },
 
     /** 焦点说明：告诉用户这次分析的是帖子还是评论 */
@@ -5650,9 +5828,9 @@
     }
     try {
       GM_registerMenuCommand('打开 AI 分析师', () => UI.open());
-      GM_registerMenuCommand('分析当前帖子（丢进后台）', () => {
+      GM_registerMenuCommand('分析当前帖子', () => {
         UI.open();
-        UI.submitToBackground();
+        UI.analyzeThis();
       });
       GM_registerMenuCommand('设置', () => {
         UI.open();
