@@ -17,7 +17,7 @@ export const LIMITS = { header: 12, function: 8, plain: 3 };
 
 /** --all 模式额外跳过的目录：工具配置、素材与生成物，不是本项目源码。 */
 const EXTRA_SKIP_DIRS = [
-  '.githooks', '.github', '.debug', 'tests',
+  '.githooks', '.github', '.debug',
 ];
 const SKIP_DIRS = new Set([...TOOL_DIRS, ...EXTRA_SKIP_DIRS]);
 

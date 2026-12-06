@@ -43,12 +43,18 @@ node scripts/ensure-githooks.mjs    # 装一次即可（写 core.hooksPath）
 | `check-comment-limit.mjs` | 注释块行数：文件头 ≤12、函数 ≤8、普通 ≤3；只写作用不写「为什么」 |
 | `check-md-filler.mjs` | md 里的 AI 套话（删掉后句子不变的填充词） |
 | `check-layout.mjs` | 目录与文件是否落在 `docs/agents/LAYOUT.md` 登记范围内 |
-| `check-delegate-wrapper.mjs` | 单行转手函数（`function f(v){ return g(v); }` 一律视为垃圾包装） |
+| `check-delegate-wrapper.mjs` | 单行转手函数（换个名字的同一件事，一律视为垃圾包装） |
 
-想看全仓存量情况，加 `--all`：
+四项都按**全仓**扫描，不只看这次改了什么 —— 存量违规不能靠「这次没改到」一直躲过去。
+所以每次提交前，仓库里的每一份源码、每一篇 md 都要合规。
+
+想单独看某一项：
 
 ```bash
 node scripts/check-comment-limit.mjs --all
+node scripts/check-md-filler.mjs --all
+node scripts/check-layout.mjs
+node scripts/check-delegate-wrapper.mjs --all
 ```
 
 临时跳过（不推荐）：`git commit --no-verify`。

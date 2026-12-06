@@ -18,7 +18,7 @@ import { fail, pass, runWhenMain } from './utils/cli.mjs';
 const SKIP_PARTS = new Set([
   'node_modules', '.git', 'dist', 'build', 'target', 'coverage', '.venv', 'venv',
   '__pycache__', 'vendor', '.next', '.nuxt', 'out', '.githooks', '.github', '.debug',
-  'scripts', 'tests', 'docs',
+  'docs',
 ]);
 
 /** 参与检查的源码扩展名 */
@@ -60,6 +60,8 @@ export function blankComments(text, ext) {
       while (i < text.length && text[i] !== '\n') { out += ' '; i++; }
       continue;
     }
+    // 行注释：整行都是注释，里面的反引号、引号一律不算字符串开头，
+    // 否则注释里一个没闭合的 ` 就会把后面整段代码当成模板串。
     if (!python && ch === '/' && next === '/') {
       while (i < text.length && text[i] !== '\n') { out += ' '; i++; }
       continue;
@@ -85,7 +87,7 @@ export function blankComments(text, ext) {
       i += 3;
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === '`') {
+    if (ch === '"' || ch === "'") {
       out += ch;
       i++;
       while (i < text.length) {
@@ -96,6 +98,58 @@ export function blankComments(text, ext) {
         if (c === ch) break;
       }
       continue;
+    }
+    // 模板串：只有前一个字符像「值开始」时才当模板串。
+    // 否则正则字符类里的反引号（如 /^(?:'x'|`y`)$/）会误开模板串，
+    // 把后面整段代码吞进去。
+    if (ch === '`') {
+      const before = out.replace(/\s+$/, '');
+      const prev = before[before.length - 1] ?? '';
+      const startsValue = prev === '' || '(,=:[!&|?{};+-*%~^<>'.includes(prev);
+      if (startsValue) {
+        // 先找配对的结束反引号；找不到就不当模板串（否则会把后面整段吞掉）
+        let j = i + 1;
+        let closed = false;
+        while (j < text.length) {
+          const c = text[j];
+          if (c === '\\') { j += 2; continue; }
+          if (c === '\n') break;
+          if (c === '`') { closed = true; j++; break; }
+          j++;
+        }
+        if (closed) {
+          out += text.slice(i, j);
+          i = j;
+          continue;
+        }
+      }
+    }
+    // 正则字面量：/.../flags —— 里面可能有 // 或 /*，不识别会把后面整段吃掉
+    if (!python && ch === '/') {
+      const before = out.replace(/\s+$/, '');
+      const prev = before[before.length - 1] ?? '';
+      // 前一个字符是标识符字符或右括号时，多半是除号不是正则
+      const canBeRegex = !/[A-Za-z0-9_$)\]]/.test(prev);
+      if (canBeRegex) {
+        let j = i + 1;
+        let inClass = false;
+        let closed = false;
+        while (j < text.length) {
+          const c = text[j];
+          if (c === '\\') { j += 2; continue; }
+          if (c === '\n') break;
+          if (c === '[') inClass = true;
+          else if (c === ']') inClass = false;
+          else if (c === '/' && !inClass) { closed = true; j++; break; }
+          j++;
+        }
+        if (closed) {
+          while (j < text.length && /[a-z]/.test(text[j])) j++;
+          out += ' '.repeat(j - i);
+          i = j;
+          continue;
+        }
+      }
     }
     out += ch;
     i++;
