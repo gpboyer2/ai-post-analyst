@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0645
+// @version      2026.12.0648
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -100,7 +100,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0645',
+    VERSION: '2026.12.0648',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -4484,6 +4484,14 @@
       --shadow:0 24px 60px rgba(15,20,25,.18);
       --glass:rgba(255,255,255,.88);
       --glass-line:rgba(15,20,25,.10);
+      /* ✦ 图标：跟 X 原生图标一样是「深色底 + 同色系边框」，
+         边框要看得见，否则在白底页面上根本找不到。 */
+      --mark-bg:rgba(15,20,25,.82);
+      --mark-bg-hover:rgba(15,20,25,.92);
+      --mark-line:rgba(255,255,255,.28);
+      /* 深底上的字色要亮，紫色/深黄在深底上偏暗 */
+      --mark-fg:#b9a5ff;
+      --mark-warn-fg:#f5c518;
     }
     @media (prefers-color-scheme: dark){
       #${PANEL_ID},.apa-toast,.apa-mark,#apa-version{
@@ -4496,6 +4504,11 @@
         --shadow:0 24px 60px rgba(0,0,0,.65);
         --glass:rgba(15,20,25,.94);
         --glass-line:rgba(124,92,255,.5);
+        --mark-bg:rgba(15,20,25,.82);
+        --mark-bg-hover:rgba(15,20,25,.92);
+        --mark-line:rgba(255,255,255,.28);
+        --mark-fg:#b9a5ff;
+        --mark-warn-fg:#f5c518;
       }
     }
 
@@ -4603,22 +4616,23 @@
        所以把三个图标整体左移 17px：下载 135、收藏 103、✦ 71，
        这样 ✦ 右边到 GROK 左边也留出 6px，不再挤在一起。 */
     .apa-mark{position:absolute;top:6px;right:71px;z-index:5;width:26px;height:26px;
-      border-radius:50%;border:1px solid var(--glass-line);background:var(--glass);color:var(--brand);font-size:14px;
+      border-radius:50%;border:1px solid var(--mark-line);background:var(--mark-bg);color:var(--mark-fg);font-size:14px;
       line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;
       transition:opacity .15s ease,transform .12s ease,background .15s ease,color .15s ease}
-    .apa-mark:hover{background:var(--brand-soft);transform:scale(1.14);color:var(--brand)}
+    .apa-mark:hover{background:var(--mark-bg-hover);transform:scale(1.14);color:#fff}
     .apa-mark.on{background:var(--brand);color:#fff;border-color:var(--brand);opacity:1!important}
     .apa-mark.busy{color:var(--warn);border-color:var(--warn)}
 
     /* ---- 状态图标：一个帖子一个状态，一眼看得出来 ----
        未分析 ✦ · 准备中 ◔ · 分析中 ⟳ · 已分析 ✓ · 失败 !
-       已分析的用绿色实心，未分析是紫色描边，区别一眼可见。 */
-    .apa-mark[data-state="queued"]{color:var(--warn);border-color:var(--warn)}
-    .apa-mark[data-state="running"]{color:var(--warn);border-color:var(--warn)}
+       未分析 = 深色底 + 灰色边框（跟 X 原生图标一样，边界清楚、找得到）；
+       其余状态用各自的语义色，一眼能分出进行中/已完成/失败。 */
+    .apa-mark[data-state="queued"]{color:var(--mark-warn-fg);border-color:rgba(245,197,24,.55)}
+    .apa-mark[data-state="running"]{color:var(--mark-warn-fg);border-color:rgba(245,197,24,.55)}
     .apa-mark[data-state="running"] .apa-glyph{animation:apa-spin 1s linear infinite;display:inline-block}
     .apa-mark[data-state="done"]{color:#fff;background:var(--ok);border-color:var(--ok)}
     .apa-mark[data-state="done"]:hover{background:var(--ok);color:#fff}
-    .apa-mark[data-state="failed"]{color:var(--err);border-color:var(--err)}
+    .apa-mark[data-state="failed"]{color:#fff;background:var(--err);border-color:var(--err)}
     .apa-mark[data-state="failed"]:hover{background:var(--err);color:#fff}
     @keyframes apa-spin{to{transform:rotate(360deg)}}
     /* ✦ 常显（跟 X 原生的收藏 / 下载一样一直可见） */
