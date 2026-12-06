@@ -78,6 +78,8 @@ Quoted links are listed in the prompt with their domain, and the model is told e
 
 Left: a capture preview (the exact object that will be sent — author, text, images, link domains). Right: the analysis, streaming in.
 
+**Colours follow your system appearance**: switch macOS between light and dark and the UI follows immediately — no reload, no setting to toggle. The scrollbars are slim and rounded, with a colour tuned for each mode.
+
 ---
 
 ## Five actions
