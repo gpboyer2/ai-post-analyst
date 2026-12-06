@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0624
+// @version      2026.12.0625
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -95,7 +95,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0624',
+    VERSION: '2026.12.0625',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -945,7 +945,8 @@
       maxComments: CONFIG.MAX_COMMENTS,
       autoScroll: CONFIG.AUTO_SCROLL_COMMENTS,
       notifyEnabled: true,
-      rowTop: 0
+      rowTop: 0,
+      activePreset: 'builtin-factcheck'
     },
     load() {
       const d = Settings.DEFAULTS;
@@ -960,7 +961,8 @@
         maxComments: Store.get('maxComments', d.maxComments),
         autoScroll: Store.get('autoScroll', d.autoScroll),
         notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false,
-        rowTop: Number(Store.get('rowTop', d.rowTop)) || 0
+        rowTop: Number(Store.get('rowTop', d.rowTop)) || 0,
+        activePreset: Store.get('activePreset', d.activePreset) || d.activePreset
       };
       return s;
     },
@@ -968,6 +970,140 @@
       Object.keys(patch || {}).forEach(k => Store.set(k, patch[k]));
     }
   };
+
+  // ==================================================================
+  // 2.5 提示词预设
+  // ------------------------------------------------------------------
+  // 「怎么让 AI 分析」这件事，用户要能自己掌控：
+  //   - 改：编辑当前预设的系统提示词 / 用户提示词
+  //   - 增：新建一份自己的（比如「只看数据不看政治」「专门盯数字」）
+  //   - 切：一份份换着试，看哪种输出好用
+  //
+  // 一份预设 = 名称 + 系统提示词 + 用户提示词。
+  // 当前生效的那份由 Settings.activePreset 记录。
+  // ==================================================================
+  const Presets = {
+    KEY: 'presets',
+
+    /** 内置预设：出厂就有的，不许删（可以改，改了会存进 overrides） */
+    BUILTIN: [
+      {
+        id: 'builtin-factcheck',
+        name: '默认 · 事实核查',
+        desc: '四档判定 + 每行给具体核查动作',
+        builtin: true
+      }
+    ],
+
+    all() {
+      const raw = Store.get(Presets.KEY, []);
+      const list = Array.isArray(raw) ? raw : [];
+      // 内置预设始终在最前面
+      const builtins = Presets.BUILTIN.map(b => {
+        const over = list.find(x => x.id === b.id);
+        return over ? Object.assign({}, b, over, { builtin: true }) : b;
+      });
+      const custom = list.filter(x => !x.builtin);
+      return builtins.concat(custom);
+    },
+
+    /**
+     * 取一份预设的实际内容。
+     *
+     * 内置预设的文本**单独存一份**（存在预设数组里的 override），
+     * 而不是读 settings —— 否则用户在内置预设上改了提示词、
+     * 又切到别的预设再切回来，改动就丢了。
+     */
+    get(id) {
+      const hit = Presets.all().find(p => p.id === id);
+      if (!hit) {
+        return null;
+      }
+      if (hit.builtin) {
+        // 没单独存过 → 用出厂默认
+        return {
+          id: hit.id,
+          name: hit.name,
+          desc: hit.desc,
+          builtin: true,
+          system: hit.system !== undefined ? hit.system : Settings.DEFAULTS.systemPrompt,
+          user: hit.user !== undefined ? hit.user : Settings.DEFAULTS.userPrompt
+        };
+      }
+      return hit;
+    },
+
+    /** 当前生效的预设 */
+    current() {
+      const s = Settings.load();
+      const id = s.activePreset || 'builtin-factcheck';
+      return Presets.get(id) || Presets.get('builtin-factcheck');
+    },
+
+    /** 存一份（新建或更新） */
+    save(preset) {
+      const list = Store.get(Presets.KEY, []);
+      const arr = Array.isArray(list) ? list : [];
+      const now = Date.now();
+      // 内置预设的 override 必须标上 builtin，否则会在列表里出现两份
+      const isBuiltin = !!Presets.BUILTIN.find(b => b.id === preset.id);
+      const i = arr.findIndex(x => x.id === preset.id);
+      if (i === -1) {
+        arr.push(Object.assign({ builtin: isBuiltin, createdAt: now }, preset, {
+          builtin: isBuiltin, updatedAt: now
+        }));
+      } else {
+        arr[i] = Object.assign({}, arr[i], preset, {
+          builtin: isBuiltin, updatedAt: now
+        });
+      }
+      Store.set(Presets.KEY, arr);
+      return preset;
+    },
+
+    /** 删一份（内置的不给删） */
+    remove(id) {
+      const list = Store.get(Presets.KEY, []);
+      const arr = (Array.isArray(list) ? list : []).filter(x => x.id !== id && !x.builtin);
+      Store.set(Presets.KEY, arr);
+      // 删掉的正好是当前用的 → 退回默认
+      const s = Settings.load();
+      if (s.activePreset === id) {
+        Settings.save({ activePreset: 'builtin-factcheck' });
+      }
+    },
+
+    /** 复制一份 */
+    duplicate(id) {
+      const src = Presets.get(id);
+      if (!src) {
+        return null;
+      }
+      return Presets.save({
+        id: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+        name: src.name + ' 副本',
+        desc: src.desc || '',
+        system: src.system,
+        user: src.user,
+        builtin: false
+      });
+    },
+
+    /** 切到某一份 —— 同时把它的文本同步进 Settings，PromptBuilder 照旧读 settings */
+    activate(id) {
+      const p = Presets.get(id);
+      if (!p) {
+        return null;
+      }
+      Settings.save({
+        activePreset: p.id,
+        systemPrompt: p.system,
+        userPrompt: p.user
+      });
+      return p;
+    }
+  };
+
 
   // ==================================================================
   // 3. 抓取层
@@ -3715,6 +3851,37 @@
     #${PANEL_ID} .apa-toc-badge.state-running{color:var(--warn);border-color:var(--warn)}
     #${PANEL_ID} .apa-toc-empty{padding:10px 8px;color:var(--fg-mute);font-size:11.5px;line-height:1.6}
 
+    /* ---- 设置面板分节导航 ---------------------------------------- */
+    #${PANEL_ID} .apa-set-nav{display:flex;gap:4px;padding:10px 20px 0;border-bottom:1px solid var(--line);
+      flex:none;flex-wrap:wrap}
+    #${PANEL_ID} .apa-set-nav span{padding:6px 13px;border-radius:8px;cursor:pointer;font-size:12.5px;
+      color:var(--fg-mute);border:1px solid transparent}
+    #${PANEL_ID} .apa-set-nav span:hover{color:var(--fg)}
+    #${PANEL_ID} .apa-set-nav span.active{color:var(--brand);background:var(--brand-soft);
+      border-color:var(--brand);font-weight:600}
+    #${PANEL_ID} .apa-set-sec{display:none}
+    #${PANEL_ID} .apa-set-sec.on{display:block}
+
+    /* ---- 提示词预设管理 ---------------------------------------- */
+    #${PANEL_ID} .apa-preset-bar{display:flex;align-items:center;gap:6px;margin-bottom:10px;
+      flex-wrap:wrap}
+    #${PANEL_ID} .apa-preset-bar select{flex:1;min-width:180px}
+    #${PANEL_ID} .apa-preset-list{margin:6px 0 14px;border:1px solid var(--line);border-radius:9px;
+      overflow:hidden}
+    #${PANEL_ID} .apa-preset-row{display:flex;align-items:center;gap:8px;padding:7px 10px;
+      font-size:12.5px;border-bottom:1px solid var(--line-soft)}
+    #${PANEL_ID} .apa-preset-row:last-child{border-bottom:none}
+    #${PANEL_ID} .apa-preset-row.on{background:var(--brand-soft)}
+    #${PANEL_ID} .apa-preset-row .nm{font-weight:600;flex:none}
+    #${PANEL_ID} .apa-preset-row .ds{color:var(--fg-mute);font-size:11.5px;flex:1;min-width:0;
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #${PANEL_ID} .apa-preset-row .tag{font-size:10px;padding:0 5px;border-radius:999px;
+      border:1px solid var(--line);color:var(--fg-mute);flex:none}
+    #${PANEL_ID} .apa-preset-row .tag.on{color:var(--brand);border-color:var(--brand)}
+    #${PANEL_ID} .apa-preset-name{width:100%;margin-bottom:8px}
+    #${PANEL_ID} .apa-preset-hint{font-size:11.5px;color:var(--fg-mute);margin:-2px 0 10px;
+      line-height:1.6}
+
     /* 版本角标：跟随系统外观 */
     #apa-version{color:var(--brand);background:var(--glass);border:1px solid var(--glass-line)}
 
@@ -5014,7 +5181,13 @@
       box.innerHTML = [
         '<div class="apa-head"><div class="apa-title">设置</div>',
         '<div class="apa-head-actions"><button type="button" data-act="set-close">✕</button></div></div>',
+        '<div class="apa-set-nav">',
+        '  <span class="active" data-sec="gateway">网关与模型</span>',
+        '  <span data-sec="prompt">提示词</span>',
+        '  <span data-sec="ui">界面与通知</span>',
+        '</div>',
         '<div class="apa-set-body">',
+        '<div class="apa-set-sec on" data-sec-body="gateway">',
         '  <div class="apa-field"><label>网关地址</label>',
         '    <input type="text" data-set="gatewayBase" value="' + Text.escape(s.gatewayBase) + '">',
         '    <div class="hint">本机 magpie 网关，默认 http://127.0.0.1:3430</div></div>',
@@ -5036,6 +5209,8 @@
         '    <div class="hint">实测 high 会把大量 token 花在思考里、正文被截断；low 正文完整</div></div>',
         '  <div class="apa-field"><label>单次最大输出 token</label>',
         '    <input type="number" data-set="maxTokens" value="' + Text.escape(s.maxTokens) + '">',
+        '</div>',
+        '<div class="apa-set-sec" data-sec-body="ui">',
         '    <div class="hint">太小会导致「想了半天没正文」，建议不低于 16000</div></div>',
         '  <div class="apa-field"><label>图标行垂直偏移</label>',
         '    <input type="range" data-set="rowTop" min="-16" max="40" step="1">',
@@ -5053,10 +5228,29 @@
         '  <div class="apa-field"><label>自动下滚加载评论次数</label>',
         '    <input type="number" data-set="autoScroll" value="' + Text.escape(s.autoScroll) + '">',
         '    <div class="hint">小红书评论区懒加载，填 0 表示不自动滚动</div></div>',
+        '</div>',
+        '<div class="apa-set-sec" data-sec-body="prompt">',
+        '  <div class="apa-field"><label>提示词预设</label>',
+        '    <div class="apa-preset-bar">',
+        '      <select data-set="activePreset"></select>',
+        '      <button type="button" data-act="preset-new">新建</button>',
+        '      <button type="button" data-act="preset-dup">复制</button>',
+        '      <button type="button" data-act="preset-del">删除</button>',
+        '    </div>',
+        '    <div class="apa-preset-list" data-el="presetList"></div>',
+        '    <div class="apa-preset-hint">一份预设 = 一套提示词（系统提示词 + 用户提示词）。'
+        + '切换预设会立刻生效；改完点「保存」写进这一份。'
+        + '「默认 · 事实核查」是内置的，删不掉，但可以改。</div>',
+        '  </div>',
+        '  <div class="apa-field"><label>预设名称</label>',
+        '    <input type="text" class="apa-preset-name" data-set="presetName" placeholder="给这套提示词起个名">',
+        '  </div>',
         '  <div class="apa-field"><label>系统提示词</label>',
-        '    <textarea data-set="systemPrompt">' + Text.escape(s.systemPrompt) + '</textarea></div>',
+        '    <textarea data-set="systemPrompt" style="min-height:200px">' + Text.escape(s.systemPrompt) + '</textarea></div>',
         '  <div class="apa-field"><label>用户提示词（用 {{platform}} {{url}} {{account}} {{browserState}} {{post}} {{comments}} {{commentCount}} 占位）</label>',
         '    <textarea data-set="userPrompt" style="min-height:280px">' + Text.escape(s.userPrompt) + '</textarea></div>',
+        '</div>',
+        '</div>',
         '</div>',
         '<div class="apa-set-foot">',
         '  <button type="button" data-act="set-test">测试网关</button>',
@@ -5088,22 +5282,151 @@
         });
       }
 
+      // ---- 设置分节切换 ----
+      DOM.on(box.querySelector('.apa-set-nav'), 'click', e => {
+        const tab = DOM.closest(e.target, '[data-sec]');
+        if (!tab) {
+          return;
+        }
+        const name = tab.getAttribute('data-sec');
+        box.querySelectorAll('.apa-set-nav [data-sec]').forEach(x => {
+          x.classList.toggle('active', x === tab);
+        });
+        box.querySelectorAll('[data-sec-body]').forEach(x => {
+          x.classList.toggle('on', x.getAttribute('data-sec-body') === name);
+        });
+      });
+
+      // ---- 提示词预设 ----
+      const presetSel = box.querySelector('[data-set="activePreset"]');
+      const presetList = box.querySelector('[data-el="presetList"]');
+      const presetName = box.querySelector('[data-set="presetName"]');
+
+      /** 把预设列表与下拉渲染出来 */
+      const renderPresets = () => {
+        const list = Presets.all();
+        const activeId = Settings.load().activePreset || 'builtin-factcheck';
+        if (presetSel) {
+          presetSel.innerHTML = list.map(p =>
+            '<option value="' + Text.escape(p.id) + '"' + (p.id === activeId ? ' selected' : '') + '>'
+            + Text.escape(p.name) + '</option>').join('');
+        }
+        if (presetName) {
+          const cur = list.find(p => p.id === activeId);
+          presetName.value = cur ? cur.name : '';
+        }
+        if (presetList) {
+          presetList.innerHTML = list.map(p => {
+            const on = p.id === activeId;
+            return '<div class="apa-preset-row' + (on ? ' on' : '') + '" data-preset="' + Text.escape(p.id) + '">'
+              + '<span class="nm">' + Text.escape(p.name) + '</span>'
+              + '<span class="ds">' + Text.escape(p.desc || '') + '</span>'
+              + (on ? '<span class="tag on">使用中</span>' : '')
+              + (p.builtin ? '<span class="tag">内置</span>' : '')
+              + '</div>';
+          }).join('');
+        }
+      };
+      renderPresets();
+
+      if (presetSel) {
+        DOM.on(presetSel, 'change', () => {
+          const p = Presets.activate(presetSel.value);
+          if (p) {
+            this.toast('已切换到「' + p.name + '」');
+          }
+          // 切完把文本填进编辑框
+          this.buildSettings();
+        });
+      }
+      if (presetList) {
+        DOM.on(presetList, 'click', e => {
+          const row = DOM.closest(e.target, '[data-preset]');
+          if (!row) {
+            return;
+          }
+          const p = Presets.activate(row.getAttribute('data-preset'));
+          if (p) {
+            this.toast('已切换到「' + p.name + '」');
+          }
+          this.buildSettings();
+        });
+      }
+      DOM.on(box.querySelector('[data-act="preset-new"]'), 'click', () => {
+        const cur = Presets.current();
+        const id = 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        Presets.save({
+          id: id,
+          name: '新预设 ' + (Presets.all().filter(p => !p.builtin).length + 1),
+          desc: '',
+          system: cur ? cur.system : Settings.load().systemPrompt,
+          user: cur ? cur.user : Settings.load().userPrompt,
+          builtin: false
+        });
+        Presets.activate(id);
+        this.toast('已新建预设，接着改名字和提示词');
+        this.buildSettings();
+      });
+      DOM.on(box.querySelector('[data-act="preset-dup"]'), 'click', () => {
+        const cur = Presets.current();
+        if (!cur) {
+          return;
+        }
+        const copy = Presets.duplicate(cur.id);
+        if (copy) {
+          Presets.activate(copy.id);
+          this.toast('已复制为「' + copy.name + '」');
+        }
+        this.buildSettings();
+      });
+      DOM.on(box.querySelector('[data-act="preset-del"]'), 'click', () => {
+        const cur = Presets.current();
+        if (!cur) {
+          return;
+        }
+        if (cur.builtin) {
+          this.toast('内置预设删不掉，但可以改它的提示词');
+          return;
+        }
+        Presets.remove(cur.id);
+        this.toast('已删除「' + cur.name + '」');
+        this.buildSettings();
+      });
+
       DOM.on(box.querySelector('[data-act="set-close"]'), 'click', () => box.classList.remove('open'));
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
         const patch = {};
         const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'rowTop'];
         box.querySelectorAll('[data-set]').forEach(el => {
           const k = el.getAttribute('data-set');
+          if (k === 'activePreset' || k === 'presetName') {
+            return;
+          }
           patch[k] = NUMERIC.indexOf(k) !== -1 ? Number(el.value) : el.value;
         });
         Settings.save(patch);
         if (patch.rowTop !== undefined) {
           UI.applyRowTop(patch.rowTop);
         }
+        // 提示词写回当前预设 —— 切走再切回来还在
+        const cur = Presets.current();
+        if (cur) {
+          const name = (presetName && presetName.value || '').trim() || cur.name;
+          Presets.save({
+            id: cur.id,
+            name: name,
+            desc: cur.desc || '',
+            system: patch.systemPrompt !== undefined ? patch.systemPrompt : cur.system,
+            user: patch.userPrompt !== undefined ? patch.userPrompt : cur.user
+          });
+          Settings.save({ systemPrompt: patch.systemPrompt, userPrompt: patch.userPrompt });
+        }
         this.toast('已保存');
         box.classList.remove('open');
       });
       DOM.on(box.querySelector('[data-act="set-reset"]'), 'click', () => {
+        // 把当前预设的提示词恢复成出厂默认
+        const cur = Presets.current();
         Settings.save({
           systemPrompt: Settings.DEFAULTS.systemPrompt,
           userPrompt: Settings.DEFAULTS.userPrompt,
@@ -5111,8 +5434,17 @@
           reasoningEffort: Settings.DEFAULTS.reasoningEffort,
           maxTokens: Settings.DEFAULTS.maxTokens
         });
+        if (cur) {
+          Presets.save({
+            id: cur.id,
+            name: cur.name,
+            desc: cur.desc || '',
+            system: Settings.DEFAULTS.systemPrompt,
+            user: Settings.DEFAULTS.userPrompt
+          });
+        }
         this.buildSettings();
-        this.toast('已恢复默认');
+        this.toast('已恢复默认提示词');
       });
       DOM.on(box.querySelector('[data-act="set-test"]'), 'click', async e => {
         const btn = e.currentTarget;
@@ -5408,6 +5740,7 @@
       Marks: Marks,
       Store: Store,
       Status: Status,
+      Presets: Presets,
       Vault: Vault,
       Worker: Worker,
       Digest: Digest,

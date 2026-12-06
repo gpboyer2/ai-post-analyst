@@ -287,10 +287,30 @@ This is deliberate. The script's job is to tell you **what's still unverified an
 
 ## Things you can tune
 
+Settings are split into three sections: **Gateway & model** / **Prompt** / **Interface & notifications**.
+
+### Prompts (manageable, switchable)
+
+The **Prompt** section is where you manage how the model analyses things.
+
+**A preset = one set of prompts** (system prompt + user prompt):
+
+| Action | What it does |
+|---|---|
+| **New** | Copy the current set and reshape it — e.g. "only the numbers, no opinions" |
+| **Switch** | Pick from the dropdown, or click a row in the list — takes effect immediately |
+| **Duplicate / Delete** | Duplicate to experiment; the built-in one can't be deleted, but it can be edited |
+| **Rename** | Give each set a name you'll recognise |
+| **Save** | Writes back to **the current preset** — switch away and back, it's still there |
+
+The built-in preset is called "默认 · 事实核查" (default · fact-check): the four verdicts plus a concrete verification action per row.
+
+Placeholders available in the user prompt:
+`{{platform}}` `{{url}}` `{{account}}` `{{browserState}}` `{{post}}` `{{comments}}` `{{commentCount}}`
+
 | Setting | Default | Notes |
 |---|---|---|
 | **Reasoning effort** | `low` | `high` burns most of the output budget on thinking and truncates the body. Measured. |
-| **Prompt** | built in | Full replacement; the prompt is what shapes the output |
 | **Images** | on, max 4 | Image analysis via the model's multimodal input |
 | **Max comments** | 80 | Threads get long fast |
 | **Auto-scroll for comments** | 3 | Required on Xiaohongshu (lazy-loaded); set to 0 on X |
