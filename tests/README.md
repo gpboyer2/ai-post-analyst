@@ -16,9 +16,24 @@ python3 -m http.server 8899 --bind 127.0.0.1
 3. 把脚本注入该页（手动注入时 GM 通道不可用，走 fetch 通道，
    需要在 magpie 白名单里加上 `http://127.0.0.1:8899`）
 
-4. `fixture.js` 里是**从真实 X 页面导出的真实抓取结果**，
+4. `fixture.js` 里是**从真实 X 页面导出的抓取结果**（已脱敏：
+   账号 handle、作者名、图片 URL 全部替换成测试数据），
    `hook.js` 让脚本的 Capture 直接用它，从而在 http 页面上
    复现「抓取 → 拼 prompt → 调本机 magpie → 流式渲染」全链路。
+
+## 夹具的脱敏说明
+
+夹具保留了**真实帖子的正文结构与长度**（事实核查功能需要真实的、
+有具体数字和断言的文本才能测出效果），但把可识别的身份全部抹掉：
+
+| 原始 | 夹具里 |
+|---|---|
+| `@gpboyer2`（你自己的账号） | `@demo_user` |
+| 真实博主 handle（`LabSpeculation` 等） | `alpha_lab`、`beta_says` 等测试名 |
+| 真实显示名（`投机实验室` 等） | `测试实验室` 等 |
+| 真实图片 CDN URL | `https://example.invalid/media/placeholder.jpg` |
+
+想换自己的夹具：按下面的方法重新导出，然后**再做一次同样的脱敏**。
 
 ## 重新生成夹具
 
@@ -49,6 +64,9 @@ window.__fx = {
 ```
 
 把结果写成 `window.__APA_FIXTURE = {...};` 存成 `fixture.js` 即可。
+
+⚠️ **导出后记得脱敏**再提交：至少替换 `account`、作者名/handle、图片 URL。
+仓库里的夹具是脱敏过的，`tests/fixture.js` 就是范例。
 
 ## 验收记录
 

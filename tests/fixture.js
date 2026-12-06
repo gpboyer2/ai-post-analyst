@@ -32,7 +32,7 @@ window.__APA_FIXTURE = {
  "comments": [
   {
    "id": "2123560384485581028",
-   "author": "beta_says胡侃",
+   "author": "测试胡侃",
    "handle": "beta_says",
    "text": "兄弟，你起床起这么早？",
    "likes": "1",
@@ -52,7 +52,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2112595451530654176",
-   "author": "ElevenLabs Developers",
+   "author": "测试厂商",
    "handle": "gamma_devs",
    "text": "Eleven v4 Turbo 已上线。首次语音生成时间约 150ms，支持 REST + 流式传输 + SDK，一个 model_id 即可在 v4 和 v4 Turbo 之间切换。",
    "likes": "4192",
@@ -62,7 +62,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2123560297260810270",
-   "author": "猫哥滚雪球",
+   "author": "测试猫哥",
    "handle": "delta_199",
    "text": "老方法反而顺手",
    "likes": "1",
@@ -72,7 +72,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2129097110733942929",
-   "author": "王兄",
+   "author": "测试王兄",
    "handle": "epsilon_user",
    "text": "巴菲特和芒格的婚姻都不幸福，但芒格要惨的多\n\n巴菲特妻子很早就跟网球教练出轨了，但是巴菲特坚决不离婚，因为离婚要分家产。巴菲特的妻子推荐她闺蜜给巴菲特当小三，巴菲特欣然接受。",
    "likes": "5360",
@@ -82,7 +82,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2129348782127206542",
-   "author": "政经鲁社长",
+   "author": "测试社长",
    "handle": "iota_user",
    "text": "这篇文章写得很全面，值得大家看一看。",
    "likes": "465",
@@ -92,7 +92,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2129291272485523761",
-   "author": "Michelle",
+   "author": "测试Michelle",
    "handle": "theta_user",
    "text": "越来越欣赏Bill Ackman了！\n\n上次黄仁勋事件，他站出来发声。这次纽约华人厨师被殴打致死，他又站出来质问CNN。\n\n无论是身价千亿的科技巨头，还是默默无闻的普通华人，他都愿意仗义执言。\n\n这种不分种族、不分社会地位的正义感，值得点赞！",
    "likes": "2114",
@@ -102,7 +102,7 @@ window.__APA_FIXTURE = {
   },
   {
    "id": "2129059480910618712",
-   "author": "48Club Ian",
+   "author": "测试Ian",
    "handle": "zeta_ian",
    "text": "Ant 尼玛逼个纯畜生公司",
    "likes": "2770",
@@ -113,7 +113,7 @@ window.__APA_FIXTURE = {
  ],
  "focus": {
   "id": "2112595451530654176",
-  "author": "ElevenLabs Developers",
+  "author": "测试厂商",
   "handle": "gamma_devs",
   "text": "Eleven v4 Turbo 已上线。首次语音生成时间约 150ms，支持 REST + 流式传输 + SDK，一个 model_id 即可在 v4 和 v4 Turbo 之间切换。",
   "likes": "4192",
@@ -124,7 +124,7 @@ window.__APA_FIXTURE = {
  "context": {
   "focus": {
    "id": "2112595451530654176",
-   "author": "ElevenLabs Developers",
+   "author": "测试厂商",
    "handle": "gamma_devs",
    "text": "Eleven v4 Turbo 已上线。首次语音生成时间约 150ms，支持 REST + 流式传输 + SDK，一个 model_id 即可在 v4 和 v4 Turbo 之间切换。",
    "likes": "4192",
@@ -147,7 +147,7 @@ window.__APA_FIXTURE = {
   "siblings": [
    {
     "id": "2123560384485581028",
-    "author": "beta_says胡侃",
+    "author": "测试胡侃",
     "handle": "beta_says",
     "text": "兄弟，你起床起这么早？",
     "likes": "1",
@@ -167,7 +167,7 @@ window.__APA_FIXTURE = {
    },
    {
     "id": "2123560297260810270",
-    "author": "猫哥滚雪球",
+    "author": "测试猫哥",
     "handle": "delta_199",
     "text": "老方法反而顺手",
     "likes": "1",
@@ -177,7 +177,7 @@ window.__APA_FIXTURE = {
    },
    {
     "id": "2129097110733942929",
-    "author": "王兄",
+    "author": "测试王兄",
     "handle": "epsilon_user",
     "text": "巴菲特和芒格的婚姻都不幸福，但芒格要惨的多\n\n巴菲特妻子很早就跟网球教练出轨了，但是巴菲特坚决不离婚，因为离婚要分家产。巴菲特的妻子推荐她闺蜜给巴菲特当小三，巴菲特欣然接受。",
     "likes": "5360",
@@ -187,7 +187,7 @@ window.__APA_FIXTURE = {
    },
    {
     "id": "2129348782127206542",
-    "author": "政经鲁社长",
+    "author": "测试社长",
     "handle": "iota_user",
     "text": "这篇文章写得很全面，值得大家看一看。",
     "likes": "465",
@@ -197,7 +197,7 @@ window.__APA_FIXTURE = {
    },
    {
     "id": "2129291272485523761",
-    "author": "Michelle",
+    "author": "测试Michelle",
     "handle": "theta_user",
     "text": "越来越欣赏Bill Ackman了！\n\n上次黄仁勋事件，他站出来发声。这次纽约华人厨师被殴打致死，他又站出来质问CNN。\n\n无论是身价千亿的科技巨头，还是默默无闻的普通华人，他都愿意仗义执言。\n\n这种不分种族、不分社会地位的正义感，值得点赞！",
     "likes": "2114",
@@ -207,7 +207,7 @@ window.__APA_FIXTURE = {
    },
    {
     "id": "2129059480910618712",
-    "author": "48Club Ian",
+    "author": "测试Ian",
     "handle": "zeta_ian",
     "text": "Ant 尼玛逼个纯畜生公司",
     "likes": "2770",
