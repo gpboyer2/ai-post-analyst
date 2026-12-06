@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0612
+// @version      2026.12.0618
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -75,7 +75,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0612',
+    VERSION: '2026.12.0618',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -907,7 +907,8 @@
       userPrompt: CONFIG.PROMPT.user,
       maxComments: CONFIG.MAX_COMMENTS,
       autoScroll: CONFIG.AUTO_SCROLL_COMMENTS,
-      notifyEnabled: true
+      notifyEnabled: true,
+      rowTop: 0
     },
     load() {
       const d = Settings.DEFAULTS;
@@ -921,7 +922,8 @@
         userPrompt: Store.get('userPrompt', d.userPrompt),
         maxComments: Store.get('maxComments', d.maxComments),
         autoScroll: Store.get('autoScroll', d.autoScroll),
-        notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false
+        notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false,
+        rowTop: Number(Store.get('rowTop', d.rowTop)) || 0
       };
       return s;
     },
@@ -3479,6 +3481,16 @@
       }
     }
 
+    /* ---- 图标行对齐 ------------------------------------------------
+     * X 帖子右上角有一排图标（收藏 xb-star / 下载 xmd-dl），
+     * 它们的 top 只有 6px，跟左边 40px 高的头像看起来没对齐。
+     * 这里给这一排整体加一个下移偏移，让它跟头像的视觉中心对上。
+     *
+     * 不改 X 自己的 class（升级会失效），只做一层偏移。
+     * --apa-row-top 跟着一起动，所以我们的 ✦ 永远跟它们同一行。
+     * ------------------------------------------------------------- */
+    .apa-host-post{position:relative}
+
     /* 版本角标：跟随系统外观 */
     #apa-version{color:var(--brand);background:var(--glass);border:1px solid var(--glass-line)}
 
@@ -3508,16 +3520,20 @@
     #${FLOAT_ID} .apa-btn.apa-main.busy{color:var(--warn);border-color:var(--warn)}
     #${FLOAT_ID} .apa-btn.apa-main.on{background:var(--brand);color:#fff;border-color:var(--brand)}
     /* 每条帖子/评论旁边的 ✦ 按钮 */
-    .apa-mark{position:absolute;top:2px;right:8px;z-index:5;width:24px;height:24px;border-radius:50%;
-      border:1px solid var(--glass-line);background:var(--glass);color:var(--brand);font-size:14px;
-      line-height:1;display:none;align-items:center;justify-content:center;cursor:pointer;padding:0;
+    /* ✦ 与 X 原生的「收藏 / 下载」图标排成一行：
+       X 那两个用 right:86px / right:118px，间距 32px，
+       所以我们排到收藏右边 = right:54px，top 与它们一致。 */
+    .apa-mark{position:absolute;top:6px;right:54px;z-index:5;width:26px;height:26px;
+      border-radius:50%;border:1px solid var(--glass-line);background:var(--glass);color:var(--brand);font-size:14px;
+      line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;
       transition:opacity .15s ease,transform .12s ease,background .15s ease,color .15s ease}
     .apa-mark:hover{background:var(--brand-soft);transform:scale(1.14);color:var(--brand)}
     .apa-mark.on{background:var(--brand);color:#fff;border-color:var(--brand);opacity:1!important}
     .apa-mark.busy{color:var(--warn);border-color:var(--warn)}
-    /* 悬停所在帖时显示它的 ✦ */
-    .apa-host:hover > .apa-mark,.apa-host .apa-mark.show{display:flex}
+    /* ✦ 常显（跟 X 原生的收藏 / 下载一样一直可见） */
     .apa-host{position:relative}
+    /* 评论里的 ✦：贴在评论块自己的右上角，不参与主帖那一排的偏移 */
+    .apa-host:not(.apa-host-post) > .apa-mark{right:6px;top:2px;width:22px;height:22px;font-size:12px}
 
     /* 后台完成通知的角标（安静，不弹窗） */
     .apa-bell{position:fixed;right:18px;bottom:152px;z-index:2147483001;display:none;align-items:center;
@@ -3689,9 +3705,16 @@
         if (el.getAttribute('data-apa-marked') === '1') {
           return;
         }
-        const host = el.parentElement;
+        // 主帖：挂到 <article> 内部，用 absolute 定位跟 X 原生图标同一行。
+        // 评论：挂到评论容器（article 不适用）。
+        const isPost = !!el.closest('article') && el.tagName === 'ARTICLE';
+        const host = isPost ? el : el.parentElement;
         host.classList.add(Marks.HOST_CLASS);
-        // 按钮要挂在 article 的直接父容器上，才能用 absolute 定位在右上角
+        if (isPost) {
+          host.classList.add('apa-host-post');
+        }
+        // 主帖按钮挂在 article 内（跟原生收藏/下载同一行）；
+        // 评论按钮挂在评论容器右上角。
         const btn = DOM.create('button', {
           className: Marks.MARK_CLASS,
           text: '✦',
@@ -4361,6 +4384,28 @@
       }
     },
 
+    /**
+     * 调整帖子右上角那一排图标（收藏 / 下载 / ✦）的垂直位置。
+     *
+     * X 原生把它们放在 top:6px。整体加一个偏移，
+     * 三个图标永远同一行 —— 偏移量写在一条专属规则里，JS 改数字就行。
+     */
+    applyRowTop(shift) {
+      const v = Number(shift) || 0;
+      // BASE = -3：X 昵称文字的中心在 y=10，按钮高 26，所以 top = 10 - 13 = -3
+      // 这样「收藏 / 下载 / ✦」这一排就跟昵称同一水平线。
+      let style = document.getElementById('apa-row-style');
+      if (!style) {
+        style = DOM.create('style', { id: 'apa-row-style' });
+        DOM.mount(style);
+      }
+      const top = -3 + v;
+      style.textContent =
+        'article > button.xb-star,article > button.xmd-dl,'
+        + 'article > div > button.xb-star,article > div > button.xmd-dl{top:' + top + 'px!important}\n'
+        + '.apa-mark{top:' + top + 'px!important}';
+    },
+
     renderResult() {
       const box = this.el('out');
       if (!box) {
@@ -4451,6 +4496,11 @@
         '  <div class="apa-field"><label>单次最大输出 token</label>',
         '    <input type="number" data-set="maxTokens" value="' + Text.escape(s.maxTokens) + '">',
         '    <div class="hint">太小会导致「想了半天没正文」，建议不低于 16000</div></div>',
+        '  <div class="apa-field"><label>图标行垂直偏移</label>',
+        '    <input type="range" data-set="rowTop" min="-16" max="40" step="1">',
+        '    <div class="hint">把帖子右上角那一排图标（收藏 / 下载 / ✦）整体上下挪。'
+        + '0 = 与作者昵称同一水平线，往上为负、往下为正。三个图标永远同一行。'
+        + '当前：<span class="apa-rowtop-val">' + (s.rowTop > 0 ? '+' : '') + (s.rowTop || 0) + ' px</span></div></div>',
         '  <div class="apa-field"><label>后台通知</label>',
         '    <select data-set="notifyEnabled">',
         '      <option value="1">开启（角标提示，不弹窗）</option>',
@@ -4483,16 +4533,32 @@
       if (notifySel) {
         notifySel.value = s.notifyEnabled ? '1' : '0';
       }
+      const rowTopEl = box.querySelector('[data-set="rowTop"]');
+      if (rowTopEl) {
+        rowTopEl.value = String(s.rowTop || 0);
+        // 拖动时立刻生效，所见即所得
+        DOM.on(rowTopEl, 'input', () => {
+          const v = Number(rowTopEl.value) || 0;
+          UI.applyRowTop(v);
+          const out = rowTopEl.parentElement.querySelector('.apa-rowtop-val');
+          if (out) {
+            out.textContent = (v > 0 ? '+' : '') + v + ' px';
+          }
+        });
+      }
 
       DOM.on(box.querySelector('[data-act="set-close"]'), 'click', () => box.classList.remove('open'));
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
         const patch = {};
-        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens'];
+        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'rowTop'];
         box.querySelectorAll('[data-set]').forEach(el => {
           const k = el.getAttribute('data-set');
           patch[k] = NUMERIC.indexOf(k) !== -1 ? Number(el.value) : el.value;
         });
         Settings.save(patch);
+        if (patch.rowTop !== undefined) {
+          UI.applyRowTop(patch.rowTop);
+        }
         this.toast('已保存');
         box.classList.remove('open');
       });
@@ -4774,6 +4840,22 @@
   const instanceId = String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8);
 
   function boot() {
+    // 启动期错误要能看见：写进 #apa-debug，不能静默把 boot 打断
+    window.addEventListener('error', ev => {
+      try {
+        let el = document.getElementById('apa-debug');
+        if (!el) {
+          el = DOM.create('div', { id: 'apa-debug' });
+          el.style.display = 'none';
+          DOM.mount(el);
+        }
+        el.textContent = JSON.stringify({
+          error: ev.message,
+          at: (ev.filename || '').split('/').pop() + ':' + ev.lineno,
+          stack: String(ev.error && ev.error.stack || '').slice(0, 400)
+        });
+      } catch (e) { /* 忽略 */ }
+    });
     // 幂等守卫：重复注入（调试、或脚本被重复加载）时，
     // 上一份实例要把自己的浮动球与面板收走，否则页面里会堆一叠按钮。
     try {
@@ -4789,6 +4871,8 @@
     UI.build(true);
     registerMenu();
     Marks.start();
+    // 应用上次的图标行偏移
+    UI.applyRowTop(Settings.load().rowTop || 0);
     // 后台任务完成时的安静通知
     Worker.notify = (kind, entryId) => {
       Notifier.onWorker(kind, entryId);
