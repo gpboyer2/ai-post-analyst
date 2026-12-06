@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0620
+// @version      2026.12.0622
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -75,7 +75,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0620',
+    VERSION: '2026.12.0622',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -2302,6 +2302,45 @@
     lastError: '',
     notify: null,   // UI 注入的通知回调
 
+    /**
+     * 实时输出的订阅者。
+     *
+     * 后台分析不是「跑完才给结果」，而是**边跑边广播**：
+     * 谁在看这条分析（面板打开了、用户点了那个 ⟳），
+     * 就实时收到思考链和正文增量，直接渲染出来。
+     */
+    listeners: {},
+
+    /** 订阅某条分析的实时输出，返回取消订阅的函数 */
+    listen(entryId, fn) {
+      if (!entryId) {
+        return () => {};
+      }
+      if (!Worker.listeners[entryId]) {
+        Worker.listeners[entryId] = [];
+      }
+      Worker.listeners[entryId].push(fn);
+      return () => {
+        const list = Worker.listeners[entryId] || [];
+        const i = list.indexOf(fn);
+        if (i !== -1) {
+          list.splice(i, 1);
+        }
+      };
+    },
+
+    /** 广播增量 */
+    broadcast(entryId, type, payload) {
+      const list = Worker.listeners[entryId] || [];
+      list.slice().forEach(fn => {
+        try {
+          fn(type, payload);
+        } catch (error) {
+          /* 忽略单个订阅者的错误 */
+        }
+      });
+    },
+
     /** 入队：抓快照 → 存库 → 排队 */
     async submit(data, options) {
       const opts = options || {};
@@ -2444,6 +2483,10 @@
 
       const messages = PromptBuilder.build(snap, images);
 
+      const entryId = entry.id;
+      // 先广播「开始」，让一订阅到的人立刻看到「正在准备…」
+      Worker.broadcast(entryId, 'start', { entry: entry });
+
       return new Promise((resolve, reject) => {
         // 硬超时兜底：网关的 Promise 在某些情况下可能永远不 settle
         // （通道静默挂起），那 Worker 会一直占着 running 状态，
@@ -2459,14 +2502,18 @@
 
         Gateway.stream(
           messages,
-          () => { /* 后台不渲染增量，只等结果 */ },
+          (delta, full, think) => {
+            // 边跑边广播：谁在看这条，就实时渲染
+            Worker.broadcast(entryId, 'delta', { full: full, think: think });
+          },
           full => {
             if (settled) {
               return;
             }
             settled = true;
             clearTimeout(timer);
-            resolve({ analysis: full, images: images.length });
+            Worker.broadcast(entryId, 'done', { full: full });
+            resolve({ analysis: full, images: images.length, reasoning: '' });
           },
           err => {
             if (settled) {
@@ -2474,6 +2521,7 @@
             }
             settled = true;
             clearTimeout(timer);
+            Worker.broadcast(entryId, 'error', { error: err });
             reject(err);
           }
         );
@@ -3929,26 +3977,18 @@
       const st = Status.get(unit.id);
       const state = st ? st.state : 'none';
 
-      // 已经分析过了 → 直接把那份结果调出来，不重复分析
-      if (state === 'done' && st.entryId) {
+      // 已经有记录（排队中 / 分析中 / 已完成 / 失败）→ 打开面板实时看
+      //   排队中、分析中：订阅后台的实时输出，思考链和正文边跑边出
+      //   已完成：显示存好的结果
+      //   失败：显示原因并给重试
+      if (st && st.entryId && state !== 'none') {
         Marks.markActive(unit, btn);
         UI.open();
-        UI.showEntry(st.entryId);
-        return;
-      }
-      // 上次失败 → 重试
-      if (state === 'failed' && st.entryId) {
-        Worker.retry(st.entryId);
-        Marks.setState(unit.id, 'queued', st.entryId);
-        UI.toast('已重新排队');
-        return;
-      }
-      // 排队中 / 分析中 → 不重复提交
-      if (state === 'queued' || state === 'running') {
-        UI.toast(state === 'running' ? '正在分析中' : '已在后台排队');
+        UI.watchAnalysis(st.entryId);
         return;
       }
 
+      // 还没分析过 → 抓快照丢进后台
       if (UI.submitBusy) {
         UI.toast('正在入队，稍等一下');
         return;
@@ -4077,7 +4117,6 @@
         '    <div class="apa-sub" data-el="sub">等待抓取</div>',
         '    <div class="apa-head-actions">',
         '      <button type="button" data-act="submit" class="primary">丢进后台</button>',
-        '      <button type="button" data-act="analyze">立即分析</button>',
         '      <button type="button" data-act="vault">知识库</button>',
         '      <button type="button" data-act="verify" disabled>对抗式复核</button>',
         '      <button type="button" data-act="copy">复制</button>',
@@ -4102,7 +4141,7 @@
         '        <span class="apa-status" data-el="status"></span>',
         '      </div>',
         '      <div class="apa-out apa-scroll" data-el="out">',
-        '        <div class="apa-empty">点「开始分析」，脚本会抓取当前帖子与评论区并交给本机 AI 分析</div>',
+        '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它会抓下快照丢进后台，你接着刷，这里会实时出现模型的思考与输出</div>',
         '      </div>',
         '    </div>',
         '  </div>',
@@ -4124,17 +4163,6 @@
       const root = this.root;
       DOM.on(root.querySelector('.apa-mask'), 'click', () => this.close());
       DOM.on(root.querySelector('[data-act="close"]'), 'click', () => this.close());
-      DOM.on(root.querySelector('[data-act="analyze"]'), 'click', () => {
-        // 「立即分析」沿用当前选中的那条（点过评论的 ✦ 就是分析那条评论）
-        const focused = document.querySelector('.' + Marks.MARK_CLASS + '.on');
-        const adapter = Adapter.get();
-        let el = null;
-        if (focused && typeof adapter.unitOf === 'function') {
-          const unit = adapter.unitOf(focused);
-          el = unit ? unit.el : null;
-        }
-        this.analyze(el);
-      });
       DOM.on(root.querySelector('[data-act="submit"]'), 'click', () => this.submitToBackground());
       DOM.on(root.querySelector('[data-act="vault"]'), 'click', () => this.openPanel('vault'));
       DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
@@ -4149,8 +4177,9 @@
         );
       });
       DOM.on(root.querySelector('[data-act="export"]'), 'click', () => this.exportResult());
-      DOM.on(root.querySelector('[data-act="refresh"]'), 'click', () => {
-        // 重跑同一个焦点（评论分析时重抓上下文）
+      DOM.on(root.querySelector('[data-act="refresh"]'), 'click', async () => {
+        // 只重新抓一次预览（不改抓取内容），不触发分析 ——
+        // 分析只有一条路径：点 ✦ → 丢进后台 → 实时看
         const focused = document.querySelector('.' + Marks.MARK_CLASS + '.on');
         const adapter = Adapter.get();
         let el = null;
@@ -4158,7 +4187,15 @@
           const unit = adapter.unitOf(focused);
           el = unit ? unit.el : null;
         }
-        this.analyze(el);
+        try {
+          const data = await Capture.run(el);
+          this.lastData = data;
+          this.renderPreview(data);
+          this.setStatus('已重新抓取');
+        } catch (error) {
+          Logger.error(error);
+          this.setStatus('抓取失败：' + error.message, 'err');
+        }
       });
       DOM.on(root.querySelector('[data-act="settings"]'), 'click', () => this.openSettings());
 
@@ -4563,6 +4600,9 @@
         this.toast('已丢进后台（队列 ' + stats.queued + ' 条），你接着刷');
         this.setStatus('已在后台排队：' + Text.cut(entry.title || '', 30), 'ok');
         this.setSub('队列 ' + stats.queued + ' 条待处理');
+        // 立刻切过去看实时输出 ——
+        // 用户点了 ✦ 就该马上看到东西在跑，而不是一个空面板。
+        this.watchAnalysis(entry.id);
       } catch (error) {
         Logger.error(error);
         this.toast('入队失败：' + error.message);
@@ -4570,6 +4610,72 @@
       } finally {
         this.submitBusy = false;
       }
+    },
+
+    /**
+     * 实时看某一条分析。
+     *
+     * 不管那条现在是什么状态（排队中 / 分析中 / 已完成 / 失败），
+     * 点了 ✦ 就来这里：打开面板、切到「分析结果」、
+     * 订阅 Worker 的实时输出 —— 思考链和正文边跑边出。
+     *
+     * 已经跑完的，直接显示存好的结果（不需要订阅）。
+     */
+    watchAnalysis(entryId) {
+      const hit = Vault.find(entryId);
+      if (!hit) {
+        this.toast('找不到那条记录');
+        return;
+      }
+      this.build();
+      this.root.style.display = 'flex';
+      this.switchTab('result');
+
+      const out = this.el('out');
+      const status = this.el('status');
+      this.setSub(hit.title || '');
+      this.lastAnalysis = hit.analysis || '';
+      this.lastReasoning = '';
+
+      // 已完成：直接显示结果
+      if (hit.status === 'done' && hit.analysis) {
+        out.innerHTML = this.renderStream(hit.analysis, '');
+        this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
+        return;
+      }
+      // 失败：显示原因，并给重试
+      if (hit.status === 'failed') {
+        out.innerHTML = '<div class="apa-empty">上次分析失败：' + Text.escape(hit.error || '未知原因')
+          + '<br><br><button type="button" data-act="retry" data-entry="' + entryId + '">重试</button></div>';
+        this.setStatus('上次分析失败：' + (hit.error || ''), 'err');
+        return;
+      }
+
+      // 排队中 / 分析中：订阅实时输出
+      out.innerHTML = '<div class="apa-empty">' +
+        (hit.status === 'running' ? '正在分析…下面会实时出现模型的思考与输出' : '已排队，等待后台处理…下面会实时出现模型的思考与输出') +
+        '</div>';
+      this.setStatus(hit.status === 'running' ? '正在分析…' : '排队中…');
+
+      this._unwatch = Worker.listen(entryId, (type, payload) => {
+        if (type === 'start') {
+          this.setStatus('正在准备…');
+        } else if (type === 'delta') {
+          const now = Date.now();
+          if (now - (this._lastRender || 0) > 80) {
+            this._lastRender = now;
+            out.innerHTML = this.renderStream(payload.full || '', payload.think || '');
+            out.scrollTop = out.scrollHeight;
+          }
+        } else if (type === 'done') {
+          this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
+          this.lastAnalysis = payload.full || '';
+        } else if (type === 'error') {
+          const why = Gateway.explain(payload.error);
+          this.setStatus('失败：' + why, 'err');
+          out.innerHTML = '<div class="apa-empty">调用失败：' + Text.escape(why) + '</div>';
+        }
+      });
     },
 
     /**
@@ -4869,60 +4975,15 @@
      * focusEl：用户点了某条帖子/评论的 ✦ 时的 DOM 节点。
      *           给了就以它为焦点，并带上它的上下文（父帖、同层讨论）。
      */
+    /**
+     * 分析当前这条。
+     *
+     * 只有一条路径：抓快照 → 入队 → 实时看。
+     * 没有「前台跑」和「后台跑」两套 —— 用户点 ✦ 之后看到的东西，
+     * 和他在面板里点「丢进后台」看到的完全一样。
+     */
     async analyze(focusEl) {
-      if (this.busy) {
-        return;
-      }
-      this.busy = true;
-      const mainBtn = this.root.querySelector('[data-act="analyze"]');
-      const verifyBtn = this.root.querySelector('[data-act="verify"]');
-      mainBtn.disabled = true;
-      mainBtn.textContent = '抓取中…';
-      this.setStatus('正在抓取帖子与评论…');
-      this.setSub('抓取中');
-      const btn = this.float.querySelector('.apa-main');
-      btn.classList.add('busy');
-
-      try {
-        const data = await Capture.run(focusEl);
-        this.lastData = data;
-        this.renderPreview(data);
-        this.setSub(this.focusLabel(data));
-        this.switchTab('result');
-
-        const out = this.el('out');
-        out.innerHTML = '<div class="apa-empty">分析中…</div>';
-
-        // 抓图（要真的把图交给模型看，不是只在文字里说「这里有张图」）
-        let images = [];
-        const media = (data.post && data.post.media) || [];
-        if (media.length) {
-          this.setStatus('正在取 ' + Math.min(media.length, CONFIG.MAX_IMAGES) + ' 张图片…');
-          images = await Images.fetchAll(media);
-          this.lastImages = images;
-        }
-        this.setStatus('已抓取，正在调用本机 AI…');
-
-        const messages = PromptBuilder.build(data, images);
-        await this.runStream(messages, out);
-
-        verifyBtn.disabled = false;
-        this.saveHistory(data, this.lastAnalysis);
-      } catch (error) {
-        Logger.error(error);
-        const why = Gateway.explain(error);
-        this.setStatus('出错：' + why, 'err');
-        this.toast('出错：' + why);
-        const out = this.el('out');
-        if (out && !this.lastAnalysis) {
-          out.innerHTML = '<div class="apa-empty">分析失败：' + Text.escape(why) + '</div>';
-        }
-      } finally {
-        this.busy = false;
-        mainBtn.disabled = false;
-        mainBtn.textContent = '开始分析';
-        btn.classList.remove('busy');
-      }
+      return this.submitToBackground(focusEl);
     },
 
     /** 焦点说明：告诉用户这次分析的是帖子还是评论 */
@@ -5044,9 +5105,9 @@
     }
     try {
       GM_registerMenuCommand('打开 AI 分析师', () => UI.open());
-      GM_registerMenuCommand('分析当前帖子', () => {
+      GM_registerMenuCommand('分析当前帖子（丢进后台）', () => {
         UI.open();
-        UI.analyze();
+        UI.submitToBackground();
       });
       GM_registerMenuCommand('设置', () => {
         UI.open();
