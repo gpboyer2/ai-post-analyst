@@ -32,7 +32,7 @@ node --check tampermonkey/ai-post-analyst.user.js
 
 ## 提交前检查（pre-commit）
 
-装上钩子后，每次 `git commit` 会自动跑 6 项检查，不通过就拦下提交：
+装上钩子后，每次 `git commit` 会自动跑 5 项检查，不通过就拦下提交：
 
 ```bash
 node scripts/ensure-githooks.mjs    # 装一次即可（写 core.hooksPath）
@@ -40,7 +40,6 @@ node scripts/ensure-githooks.mjs    # 装一次即可（写 core.hooksPath）
 
 | 检查 | 管什么 |
 |---|---|
-| `precommit-format-staged.sh` | 暂存区是不是最新的（有没有漏 `git add`） |
 | `check-comment-limit.mjs` | 注释块行数：文件头 ≤12、函数 ≤8、普通 ≤3；只写作用不写「为什么」 |
 | `check-md-filler.mjs` | md 里的 AI 套话（删掉后句子不变的填充词） |
 | `check-layout.mjs` | 目录与文件是否落在 `docs/agents/LAYOUT.md` 登记范围内 |
