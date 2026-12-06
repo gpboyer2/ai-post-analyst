@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0648
+// @version      2026.12.0657
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -100,7 +100,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0648',
+    VERSION: '2026.12.0657',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -1025,27 +1025,6 @@
       }));
     },
 
-    /** 某天的条目数 */
-    countOf(day) {
-      return Vault.day(day).length;
-    },
-
-    /** 总条目数 */
-    totalCount() {
-      return Vault.days().reduce((sum, d) => sum + Vault.day(d).length, 0);
-    },
-
-    /** 删除某天（或某条目） */
-    remove(day, id) {
-      if (id) {
-        const list = Vault.day(day).filter(e => e.id !== id);
-        Store.set(Vault.DAY_KEY + day, list);
-        return list.length;
-      }
-      Store.del(Vault.DAY_KEY + day);
-      return 0;
-    },
-
     /**
      * 把内部状态摊到页面上一个隐藏节点里。
      * 油猴脚本跑在沙箱里，页面上的 JS 读不到它的变量 ——
@@ -1118,25 +1097,6 @@
       });
     },
 
-    dequeue(id) {
-      const list = Vault.queue().filter(e => e.id !== id);
-      Vault.setQueue(list);
-    },
-
-    /** 队列里第一个待处理的 */
-    nextQueued() {
-      return Vault.queue().find(e => e.status === 'queued') || null;
-    },
-
-    queueStats() {
-      const q = Vault.queue();
-      return {
-        total: q.length,
-        queued: q.filter(e => e.status === 'queued').length,
-        running: q.filter(e => e.status === 'running').length,
-        failed: q.filter(e => e.status === 'failed').length
-      };
-    }
   };
 
   // ---- 设置 ----
@@ -3225,17 +3185,6 @@
       }).then(() => Status.all()[unitId]);
     },
 
-    clear(unitId) {
-      return Status.kv().update(Status.KEY, map => {
-        delete map[unitId];
-      });
-    },
-
-    /** 某个状态吗 */
-    is(unitId, state) {
-      const hit = Status.get(unitId);
-      return !!hit && hit.state === state;
-    }
   };
 
   // ==================================================================
@@ -3553,11 +3502,6 @@
       Worker.pump();
     },
 
-    /** 清掉已完成的队列记录（条目本身留在目录里） */
-    clearFinished() {
-      const q = Vault.queue().filter(e => e.status === 'queued' || e.status === 'running');
-      Vault.setQueue(q);
-    }
   };
 
   // ==================================================================
@@ -4385,26 +4329,6 @@
       }, null, 2);
     },
 
-    /** 导出某天 */
-    exportDay(day, format) {
-      const d = day || Vault.todayKey();
-      if (format === 'json') {
-        DOM.download('apa-' + d + '.json', Exporter.allJson(), 'application/json;charset=utf-8');
-        return;
-      }
-      DOM.download('apa-' + d + '.md', Exporter.dayMarkdown(d), 'text/markdown;charset=utf-8');
-    },
-
-    /** 导出全部 */
-    exportAll(format) {
-      if (format === 'json') {
-        DOM.download('apa-all-' + Date.now() + '.json', Exporter.allJson(), 'application/json;charset=utf-8');
-        return;
-      }
-      const days = Vault.days();
-      const parts = days.map(d => Exporter.dayMarkdown(d)).join('\n\n---\n\n');
-      DOM.download('apa-all-' + Date.now() + '.md', parts, 'text/markdown;charset=utf-8');
-    }
   };
 
   // ==================================================================
@@ -4448,10 +4372,6 @@
       /* 页面右侧不再显示角标；状态变化由 ✦ 图标和面板体现 */
     },
 
-    /** 通知列表（面板里显示） */
-    list() {
-      return Notifier.log.slice(0, 40);
-    }
   };
 
   // ==================================================================
@@ -4965,9 +4885,82 @@
         } catch (e) { /* 忽略 */ }
         Marks.attach(cache.units);
         Marks.detachStale(cache.units);
+        Marks.layoutIconRow();
       } catch (error) {
         Logger.warn('按钮自愈失败:', error);
       }
+    },
+
+    /**
+     * 逐条测量帖子右上角那一排图标，按实际位置摆好 ✦。
+     *
+     * 那一排从右往左是：更多(⋯) / 解释(GROK) / 「关注」按钮 / ✦ / 收藏 / 下载。
+     * 「关注」按钮宽度会变（关注 / 已关注 / 带认证标），广告帖还会多一个「广告」标签，
+     * 写死 right 一定会撞上它们，所以这里按实际 DOM 测量。
+     *
+     * 做法：找出这一行里贴着文章右端的那一组控件，取它们当中最靠左的左边缘
+     * —— 这就是 ✦ 不能越过的右界；✦ 贴在它左边 6px，收藏 / 下载依次再往左 6px。
+     */
+    layoutIconRow() {
+      if (PLATFORM !== 'x') {
+        return;
+      }
+      const GAP = 6;
+      const SIZE = 26;
+      document.querySelectorAll('.apa-host-post').forEach(host => {
+        const article = host.closest('article');
+        const mark = host.querySelector('.' + Marks.MARK_CLASS);
+        if (!article || !mark) {
+          return;
+        }
+        const ar = article.getBoundingClientRect();
+        if (ar.width === 0) {
+          return;
+        }
+        // 这一排里的三个图标：✦ + 收藏 + 下载
+        const trio = [mark, article.querySelector('button.xb-star'), article.querySelector('button.xmd-dl')]
+          .filter(Boolean);
+        if (!trio.length) {
+          return;
+        }
+        let trioRight = 0;
+        trio.forEach(el => {
+          trioRight = Math.max(trioRight, el.getBoundingClientRect().right);
+        });
+
+        // 右端那一组控件：中心落在文章右端 1/4 内，且与帖子头部同一行
+        const zoneLeft = ar.left + ar.width * 0.75;
+        let occLeft = Infinity;
+        article.querySelectorAll('*').forEach(b => {
+          const r = b.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) {
+            return;
+          }
+          if (r.top < ar.top - 12 || r.top > ar.top + 45) {
+            return;
+          }
+          // 三个图标本身及其内部元素都排除
+          if (trio.some(el => el === b || el.contains(b))) {
+            return;
+          }
+          const center = r.left + r.width / 2;
+          if (center < zoneLeft || center > ar.right + 2) {
+            return;
+          }
+          occLeft = Math.min(occLeft, r.left);
+        });
+        // 没找到占用者，或抓到的是作者信息（跑到图标左边太多）→ 保持原样
+        if (!isFinite(occLeft) || occLeft < trioRight - 120) {
+          return;
+        }
+
+        const markRight = occLeft - GAP;
+        trio.slice().sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left)
+          .forEach((el, i) => {
+            el.style.right = (ar.right - (markRight - i * (SIZE + GAP))) + 'px';
+            el.style.left = 'auto';
+          });
+      });
     },
 
     start() {
@@ -5607,9 +5600,11 @@
     },
 
     /**
-     * 固定帖子右上角那一排图标（下载 / 收藏 / ✦ / GROK）的位置。
-     * X 原生把它们放在 top:6px；这里写死为与作者昵称同一水平线，
-     * 水平方向让三个图标与 GROK 的间距都等于 6px。
+     * 帖子右上角那一排图标的**垂直**位置。
+     *
+     * 水平方向不写死 —— 那一排的宽度会随「关注 / 已关注」按钮变化，
+     * 写死 right 会让 ✦ 跟关注按钮叠在一起。
+     * 水平位置由 Marks.layoutIconRow() 按实际 DOM 逐条测量。
      */
     applyIconRow() {
       let style = document.getElementById('apa-row-style');
@@ -5619,9 +5614,9 @@
       }
       const top = -3;
       style.textContent =
-        'article > button.xb-star,article > div > button.xb-star{top:' + top + 'px!important;right:103px!important}\n'
-        + 'article > button.xmd-dl,article > div > button.xmd-dl{top:' + top + 'px!important;right:135px!important}\n'
-        + '.apa-host-post > .apa-mark{top:' + top + 'px!important;right:71px!important}';
+        'article > button.xb-star,article > div > button.xb-star{top:' + top + 'px!important}\n'
+        + 'article > button.xmd-dl,article > div > button.xmd-dl{top:' + top + 'px!important}\n'
+        + '.apa-host-post > .apa-mark{top:' + top + 'px!important}';
     },
 
     renderResult() {

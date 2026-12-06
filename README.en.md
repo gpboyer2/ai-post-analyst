@@ -143,7 +143,7 @@ The mechanics:
 - **The queue is serial.** One request at a time, so it never competes with your browsing.
 - **A failure only marks that entry** — it doesn't block the rest. Failed entries offer a retry when opened.
 
-There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0648`) so you can tell at a glance which build is installed.
+There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0657`) so you can tell at a glance which build is installed.
 
 ---
 
@@ -185,7 +185,7 @@ Open `tampermonkey/ai-post-analyst.user.js`; Tampermonkey pops up an install pag
 
 **Updating later**: open the same file again → the *Update userscript* page appears → click **Update** (the button at the bottom of the page, not the small "Install" icon in the top right).
 
-To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0648`. Reload to see it.
+To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0657`. Reload to see it.
 
 ### 3. Make sure your local magpie is running
 
