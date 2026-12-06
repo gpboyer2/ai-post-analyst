@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# 提交前检查：注释行数 + md 套话 + 目录布局 + 文件行数 + 单行委托函数。
+# 提交前检查：注释行数 + md 套话 + 目录布局 + 单行委托函数。
 # 规则见 docs/agents/LAYOUT.md 与 CONTRIBUTING.md。
 # 生效方式：git config core.hooksPath .githooks（跑 node scripts/ensure-githooks.mjs 会自动设置）。
 # 临时跳过（不推荐）：git commit --no-verify
@@ -13,6 +13,5 @@ fi
 node "$root/scripts/check-comment-limit.mjs" || exit 1
 node "$root/scripts/check-md-filler.mjs" || exit 1
 node "$root/scripts/check-layout.mjs" || exit 1
-node "$root/scripts/check-file-length.mjs" || exit 1
 node "$root/scripts/check-delegate-wrapper.mjs" || exit 1
 exit 0

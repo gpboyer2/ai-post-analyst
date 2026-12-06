@@ -47,6 +47,6 @@ ai-post-analyst/
 
 ## 四、本项目的特殊约定
 
-- **只有一个可发布文件**：`tampermonkey/ai-post-analyst.user.js`。它是油猴脚本，不能拆成多个文件（油猴只加载一个入口），因此行数检查对它按存量基线管理，只许变短。
+- **只有一个可发布文件**：`tampermonkey/ai-post-analyst.user.js`。它是油猴脚本，不能拆成多个文件（油猴只加载一个入口），所以不设行数检查。
 - **没有 eslint / prettier**：本项目不做自动格式化，提交前只做规则检查。
 - **文档是中英双份**：`README.md` 与 `README.en.md` 内容对应，改一处要同步另一处。

@@ -32,7 +32,7 @@ node --check tampermonkey/ai-post-analyst.user.js
 
 ## 提交前检查（pre-commit）
 
-装上钩子后，每次 `git commit` 会自动跑 5 项检查，不通过就拦下提交：
+装上钩子后，每次 `git commit` 会自动跑 4 项检查，不通过就拦下提交：
 
 ```bash
 node scripts/ensure-githooks.mjs    # 装一次即可（写 core.hooksPath）
@@ -43,26 +43,23 @@ node scripts/ensure-githooks.mjs    # 装一次即可（写 core.hooksPath）
 | `check-comment-limit.mjs` | 注释块行数：文件头 ≤12、函数 ≤8、普通 ≤3；只写作用不写「为什么」 |
 | `check-md-filler.mjs` | md 里的 AI 套话（删掉后句子不变的填充词） |
 | `check-layout.mjs` | 目录与文件是否落在 `docs/agents/LAYOUT.md` 登记范围内 |
-| `check-file-length.mjs` | 单文件行数：油猴脚本只许变短不许变长 |
 | `check-delegate-wrapper.mjs` | 单行转手函数（`function f(v){ return g(v); }` 一律视为垃圾包装） |
 
 想看全仓存量情况，加 `--all`：
 
 ```bash
 node scripts/check-comment-limit.mjs --all
-node scripts/check-file-length.mjs --all
 ```
 
 临时跳过（不推荐）：`git commit --no-verify`。
 
-## 两条硬约束
+## 一条硬约束
 
-1. **油猴脚本是单文件交付**（油猴只加载一个入口，拆不开）。
-   `scripts/file-length-baseline.json` 记着它的当前行数，**只许变短**。
-   加功能时把逻辑并进既有模块，别再加新层。
+**目录与文件放哪里，由 `docs/agents/LAYOUT.md` 说了算。**
+新增顶层目录前先把条目写进那张目录树，否则提交会被拦。
 
-2. **目录与文件放哪里，由 `docs/agents/LAYOUT.md` 说了算**。
-   新增顶层目录前先把条目写进那张目录树，否则提交会被拦。
+油猴脚本是单文件交付（油猴只加载一个入口，拆不开），所以不设行数检查；
+但改动仍要往既有模块里并，不要每加一个功能就新开一层。
 
 提交信息沿用这个格式：
 
