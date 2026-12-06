@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0639
+// @version      2026.12.0640
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -99,7 +99,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0639',
+    VERSION: '2026.12.0640',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -1759,17 +1759,18 @@
       // 主帖（根）
       const post = root ? root.data : { id: '', url: location.href, author: '', handle: '', text: '', createdAt: '', stats: null, media: [], quote: null };
 
-      // 全部评论：排除主帖，也排除「被引用的原帖」
-      // （引用帖不是评论，它挂在引用它的那条评论名下）
-      const comments = units
-        .filter(u => u !== root && !u.isQuoted)
-        .map(toComment);
-
-      // 页面类型决定这些「非主帖」到底是什么：
+      // 页面类型决定「非主帖」到底是什么：
       //   详情页  —— 它们是评论区的回复
       //   时间线  —— 它们是时间线上别的帖子，跟主帖没有对话关系
-      // 分清了，提示词才不会让模型把时间线上的帖子当成评论来分析。
       const isConversation = /\/status\/\d+/.test(location.pathname);
+
+      // 全部评论：排除主帖，也排除「被引用的原帖」
+      // （引用帖不是评论，它挂在引用它的那条评论名下）
+      // 时间线上别的帖子**不是评论**，一律不进材料 ——
+      // 跟本帖无关的东西不该出现在分析里。
+      const comments = isConversation
+        ? units.filter(u => u !== root && !u.isQuoted).map(toComment)
+        : [];
 
       // 焦点上下文
       let context = null;
@@ -3056,11 +3057,9 @@
       return parts.length ? parts.join('，') : '未取到';
     },
 
-    commentBlock(comments, isConversation) {
+    commentBlock(comments) {
       if (!comments || !comments.length) {
-        return isConversation
-          ? '（当前页面没有已加载的评论）'
-          : '（当前页面上没有其它帖子）';
+        return '（当前页面没有已加载的评论）';
       }
       return comments.map((c, i) => {
         const head = [
@@ -3189,15 +3188,11 @@
         browserState: data.browserState,
         post: this.postBlock(data),
         commentCount: (data.comments || []).length,
-        comments: this.commentBlock(data.comments, data.isConversation !== false),
+        comments: this.commentBlock(data.comments),
         focusContext: this.contextBlock(data),
         mode: isCommentMode ? '评论分析' : '帖子分析',
-        commentsTitle: data.isConversation === false
-          ? '## 页面上其它帖子（' + (data.comments || []).length + ' 条，与本帖无对话关系）'
-          : '## 评论区内容（' + (data.comments || []).length + ' 条）',
-        insightTitle: data.isConversation === false
-          ? '### 页面上其它帖子的观察（这些帖子彼此独立，不是对本帖的回应；不要把它们当评论共识）'
-          : '### 评论区洞察',
+        commentsTitle: '## 评论区内容（' + (data.comments || []).length + ' 条）',
+        insightTitle: '### 评论区洞察',
         linksHint: this.linksHint(data),
         conclusionHint: hints.conclusionHint,
         summaryHint: hints.summaryHint,
@@ -3235,7 +3230,7 @@
       lines.push('## 原始抓取内容');
       lines.push(this.postBlock(data));
       lines.push('');
-      lines.push(this.commentBlock(data.comments || [], data.isConversation !== false));
+      lines.push(this.commentBlock(data.comments || []));
       lines.push('');
       lines.push('## 已经生成的分析');
       lines.push(String(analysis || ''));

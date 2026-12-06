@@ -143,7 +143,7 @@ The mechanics:
 - **The queue is serial.** One request at a time, so it never competes with your browsing.
 - **A failure only marks that entry** — it doesn't block the rest. Failed entries offer a retry when opened.
 
-There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0639`) so you can tell at a glance which build is installed.
+There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0640`) so you can tell at a glance which build is installed.
 
 ---
 
@@ -185,7 +185,7 @@ Open `tampermonkey/ai-post-analyst.user.js`; Tampermonkey pops up an install pag
 
 **Updating later**: open the same file again → the *Update userscript* page appears → click **Update** (the button at the bottom of the page, not the small "Install" icon in the top right).
 
-To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0639`. Reload to see it.
+To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0640`. Reload to see it.
 
 ### 3. Make sure your local magpie is running
 
@@ -362,9 +362,14 @@ Re-injecting the script (debugging, or a duplicate load) tears down the previous
 
 X re-renders whole blocks. The script re-attaches the buttons within 1.5 s and removes the ones whose post is gone.
 
-### Page-shape awareness
+### Only real replies count as comments
 
-A conversation page (`/status/<id>`) and a timeline page are treated differently: on a timeline, the other posts are **not** comments and must not be read as one. The prompt says so explicitly.
+The other posts on a timeline have nothing to do with the post being analyzed, so they are **never captured**:
+
+- Conversation page (`/status/<id>`) → the replies in the comment thread are handed to the model as comment material
+- Timeline / search / list pages → the other posts are not captured at all, so they never show up in the analysis
+
+That keeps the model from mistaking unrelated posts for "what everyone is saying" — which would be a hallucination.
 
 ---
 
