@@ -163,20 +163,71 @@ export function contentOf(line) {
   return s === '' || s.startsWith('@') ? '' : s;
 }
 
+/**
+ * 分区标题注释：代码目录，不是真正的说明。
+ *
+ * 形如
+ *   // ===== 2.5 存储层 =====
+ *   // ---- 提示词预设 ----
+ * 它们标的是「代码在哪」，不承载解释，按 0 行计。
+ */
+export function isSectionHeading(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  // 全是 === 或 --- 分隔线
+  if (/^[=—\-]{3,}$/.test(t)) return true;
+  // 形如 「// ==== 2.5 存储层 ====」或「// ---- 主题变量 ----」
+  if (/^[=—\-]{3,}.*[=—\-]{3,}$/.test(t)) return true;
+  if (/^[-—]{3,}\s*\S.*$/.test(t) && /[-—]{3,}$/.test(t)) return true;
+  return false;
+}
+
+/**
+ * 分区说明块：标题 + 若干行说明，讲的是「这一块是干什么的」。
+ *
+ * 它是代码目录的一部分（读者靠它定位模块），不是挂在某个函数上的注释，
+ * 所以按标题算一行，说明文字不单独受行数限制。
+ */
+export function isSectionBlock(lines) {
+  const heads = lines.filter((l) => isSectionHeading(contentOf(l)));
+  if (!heads.length) return false;
+  // 标题行数不超过块的一半，才算「标题带说明」而不是「碰巧有分隔线」
+  const meaningful = lines.filter((l) => contentOf(l) !== '').length;
+  return heads.length * 2 <= meaningful;
+}
+
 /** 给块定性并数有效行。 */
 export function classify(source, block) {
   const before = source.slice(0, block.start - 1);
-  const atFileTop = before.every((l) => l.trim() === '' || l.startsWith('#!'));
+  // 文件头：前面只有空行、shebang，或油猴元数据块
+  // （// ==UserScript== ... // ==/UserScript==，含块内每一行）
+  const atFileTop = before.every((l) => {
+    const t = l.trim();
+    return t === '' || t.startsWith('#!') || t.startsWith('//');
+  });
   const nextLine = source[block.end] || '';
-  const kind = atFileTop ? 'header' : isFunctionDeclLine(nextLine) ? 'function' : 'plain';
   const lines = source.slice(block.start - 1, block.end);
+  const kind = atFileTop ? 'header' : isFunctionDeclLine(nextLine) ? 'function' : 'plain';
+  // 分区说明块按标题算一行
+  const section = kind === 'plain' && isSectionBlock(lines);
+  const counted = lines
+    .map(contentOf)
+    .filter((s) => s !== '' && !isSectionHeading(s));
   const styleIssues = [];
   lines.forEach((raw, i) => {
     for (const issue of findStyleIssues(contentOf(raw))) {
       styleIssues.push({ ...issue, line: block.start + i, text: contentOf(raw) });
     }
   });
-  return { ...block, kind, lines, styleIssues, count: lines.map(contentOf).filter((s) => s !== '').length, limit: LIMITS[kind] };
+  return {
+    ...block,
+    kind,
+    lines,
+    styleIssues,
+    section,
+    count: section ? 1 : counted.length,
+    limit: LIMITS[kind],
+  };
 }
 
 /** 把违规块整理成给人看的说明。 */
