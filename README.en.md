@@ -87,12 +87,31 @@ Left: a capture preview (the exact object that will be sent — author, text, im
 | Button | What it does |
 |---|---|
 | **Queue in background** | Snapshot the page, drop it in the queue, **keep browsing** |
-| **Analyze now** | Capture the main post + thread and stream the full analysis |
 | **Knowledge base** | Everything you've analyzed, grouped by day, with digest and export |
 | **Adversarial review** | Make the model play the opposite side and tear its own analysis apart |
 | **Copy / Export** | The whole analysis to the clipboard, or to a Markdown file |
 
-Plus the **✦ button** scattered over the page (one per post/comment): clicking it queues that one for background analysis.
+Plus the **✦ button** scattered over the page (one per post/comment): **always visible**, state-aware, one click to queue.
+
+### One path, and you can watch it the whole way
+
+Click ✦ → snapshot → queued → the panel opens by itself → **the model's thinking and the answer stream in live**.
+
+There's no second "analyze now" button — clicking ✦ starts it, and you watch it run.
+
+Click the spinning **⟳** again and the panel goes straight back to the live output (instead of telling you to wait).
+
+### The five states of ✦
+
+| State | Icon | Look | Click it |
+|---|---|---|---|
+| Not analyzed | ✦ | purple outline | queue it, analysis starts |
+| Queued | ◔ | amber | open the panel, see the queue |
+| Analyzing | ⟳ | amber, spinning | **open the panel, watch it live** |
+| Analyzed | ✓ | **solid green** | open the previous result |
+| Failed | ! | red | open the reason, retry offered |
+
+The state **survives reloads and new tabs** — come back to a post tomorrow and it's still ✓.
 
 **Adversarial review** is the biggest difference between this and a plain "AI summary". It isn't asking again — it forces the model to argue with itself and explicitly list what the original analysis missed.
 
