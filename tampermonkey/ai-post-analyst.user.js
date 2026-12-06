@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0618
+// @version      2026.12.0620
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -75,7 +75,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0618',
+    VERSION: '2026.12.0620',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -2052,11 +2052,27 @@
       }
       const parsed = adapter.parse(focusEl);
       const comments = (parsed.comments || []).slice(0, settings.maxComments);
+      // 焦点单元的稳定标识：按钮上有 data-apa-for，直接读
+      let unitId = '';
+      if (focusEl) {
+        const btn = focusEl.closest ? focusEl.closest('.' + Marks.MARK_CLASS) : null;
+        if (btn) {
+          unitId = btn.getAttribute('data-apa-for') || '';
+        }
+      }
+      if (!unitId) {
+        // 没点具体某条 → 用主帖的标识
+        const rootBtn = document.querySelector('.' + Marks.MARK_CLASS + '[data-apa-for]');
+        if (rootBtn) {
+          unitId = rootBtn.getAttribute('data-apa-for') || '';
+        }
+      }
       return {
         platform: adapter.platform,
         url: location.href,
         account: adapter.currentAccount(),
         browserState: adapter.browserState(),
+        unitId: unitId,
         post: parsed.post,
         comments: comments,
         focus: parsed.focus || null,
@@ -2212,6 +2228,61 @@
     return m ? m[1].trim() : 'image/jpeg';
   }
 
+  /**
+   * 帖子分析状态。
+   *
+   * 为什么要单独一张表：
+   *   - 知识库里的条目 id 是时间戳，跟帖子本身对不上；
+   *   - 刷新页面后要还能记得「这条我分析过了」；
+   *   - 按钮的图标要能一眼反映状态（未分析/排队中/分析中/已分析/失败）。
+   *
+   * 键用帖子的稳定标识（X 是 status id，小红书是笔记 id），
+   * 值记状态 + 分析结果所在的条目 id。
+   */
+  const Status = {
+    KEY: 'status_map',
+
+    all() {
+      const raw = Store.get(Status.KEY, {});
+      return (raw && typeof raw === 'object') ? raw : {};
+    },
+
+    get(unitId) {
+      if (!unitId) {
+        return null;
+      }
+      const hit = Status.all()[unitId];
+      return hit ? hit : null;
+    },
+
+    /** 设状态。done 时把 entryId 记上，点了能跳回知识库 */
+    set(unitId, state, entryId) {
+      if (!unitId) {
+        return null;
+      }
+      const map = Status.all();
+      map[unitId] = {
+        state: state,
+        entryId: entryId || (map[unitId] && map[unitId].entryId) || '',
+        at: Date.now()
+      };
+      Store.set(Status.KEY, map);
+      return map[unitId];
+    },
+
+    clear(unitId) {
+      const map = Status.all();
+      delete map[unitId];
+      Store.set(Status.KEY, map);
+    },
+
+    /** 某个状态吗 */
+    is(unitId, state) {
+      const hit = Status.get(unitId);
+      return !!hit && hit.state === state;
+    }
+  };
+
   // ==================================================================
   // 3.6 后台队列执行器
   // ------------------------------------------------------------------
@@ -2244,6 +2315,8 @@
         url: data.url,
         account: data.account,
         browserState: data.browserState,
+        // 帖子的稳定标识（X = status id）。用它把状态回写到页面上的按钮。
+        unitId: (opts.unitId || (data.focus && data.focus.unitId) || (data.post && data.post.unitId) || '') + '',
         post: data.post ? JSON.parse(JSON.stringify(data.post)) : null,
         comments: JSON.parse(JSON.stringify(data.comments || [])),
         focus: data.focus ? JSON.parse(JSON.stringify(data.focus)) : null,
@@ -2273,6 +2346,11 @@
 
       Vault.put(entry);
       Vault.enqueue(entry);
+      // 按钮立刻变成「排队中」
+      if (snapshot.unitId) {
+        Status.set(snapshot.unitId, 'queued', entry.id);
+        Marks.setState(snapshot.unitId, 'queued', entry.id);
+      }
       Vault.debugDump('after-submit');
       Worker.pump();
       return entry;
@@ -2297,6 +2375,12 @@
       Worker.running = true;
       Worker.current = next.id;
       Vault.update(next.id, { status: 'running', startedAt: Date.now() });
+      // 按钮变成「分析中」
+      const runUnitId = next.snapshot && next.snapshot.unitId;
+      if (runUnitId) {
+        Status.set(runUnitId, 'running', next.id);
+        Marks.setState(runUnitId, 'running', next.id);
+      }
 
       Worker.process(next)
         .then(result => {
@@ -2308,6 +2392,12 @@
             error: ''
           });
           Vault.debugDump('after-done');
+          // 按钮变成「已分析」
+          const doneUnitId = next.snapshot && next.snapshot.unitId;
+          if (doneUnitId) {
+            Status.set(doneUnitId, 'done', next.id);
+            Marks.setState(doneUnitId, 'done', next.id);
+          }
           Worker.notify('done', next.id);
         })
         .catch(error => {
@@ -2318,6 +2408,12 @@
             error: error.message,
             finishedAt: Date.now()
           });
+          // 按钮变成「失败」
+          const failUnitId = next.snapshot && next.snapshot.unitId;
+          if (failUnitId) {
+            Status.set(failUnitId, 'failed', next.id);
+            Marks.setState(failUnitId, 'failed', next.id);
+          }
           Worker.notify('failed', next.id);
         })
         .then(() => {
@@ -2424,6 +2520,12 @@
       const q = Vault.queue();
       if (!q.find(e => e.id === id)) {
         Vault.enqueue(hit);
+      }
+      // 按钮回到「排队中」
+      const uid = hit.snapshot && hit.snapshot.unitId;
+      if (uid) {
+        Status.set(uid, 'queued', id);
+        Marks.setState(uid, 'queued', id);
       }
       Worker.pump();
     },
@@ -3530,6 +3632,18 @@
     .apa-mark:hover{background:var(--brand-soft);transform:scale(1.14);color:var(--brand)}
     .apa-mark.on{background:var(--brand);color:#fff;border-color:var(--brand);opacity:1!important}
     .apa-mark.busy{color:var(--warn);border-color:var(--warn)}
+
+    /* ---- 状态图标：一个帖子一个状态，一眼看得出来 ----
+       未分析 ✦ · 排队中 ◔ · 分析中 ⟳ · 已分析 ✓ · 失败 !
+       已分析的用绿色实心，未分析是紫色描边，区别一眼可见。 */
+    .apa-mark[data-state="queued"]{color:var(--warn);border-color:var(--warn)}
+    .apa-mark[data-state="running"]{color:var(--warn);border-color:var(--warn)}
+    .apa-mark[data-state="running"] .apa-glyph{animation:apa-spin 1s linear infinite;display:inline-block}
+    .apa-mark[data-state="done"]{color:#fff;background:var(--ok);border-color:var(--ok)}
+    .apa-mark[data-state="done"]:hover{background:var(--ok);color:#fff}
+    .apa-mark[data-state="failed"]{color:var(--err);border-color:var(--err)}
+    .apa-mark[data-state="failed"]:hover{background:var(--err);color:#fff}
+    @keyframes apa-spin{to{transform:rotate(360deg)}}
     /* ✦ 常显（跟 X 原生的收藏 / 下载一样一直可见） */
     .apa-host{position:relative}
     /* 评论里的 ✦：贴在评论块自己的右上角，不参与主帖那一排的偏移 */
@@ -3694,6 +3808,46 @@
     MARK_CLASS: 'apa-mark',
     timer: null,
 
+    /** 状态 → 图标 */
+    GLYPH: {
+      none: '✦',
+      queued: '◔',
+      running: '⟳',
+      done: '✓',
+      failed: '!'
+    },
+
+    /** 状态 → 提示文字 */
+    LABEL: {
+      none: '未分析 · 点一下丢进后台',
+      queued: '已排队，等后台处理',
+      running: '正在分析…',
+      done: '已分析 · 点一下看结果',
+      failed: '分析失败 · 点一下重试'
+    },
+
+    /** 把某个单元的按钮刷新成指定状态 */
+    setState(unitId, state, entryId) {
+      const btns = document.querySelectorAll('.' + Marks.MARK_CLASS + '[data-apa-for="' + CSS.escape(unitId) + '"]');
+      btns.forEach(btn => {
+        const st = state || 'none';
+        btn.setAttribute('data-state', st);
+        const glyph = btn.querySelector('.apa-glyph') || btn;
+        glyph.textContent = Marks.GLYPH[st] || Marks.GLYPH.none;
+        const label = Marks.LABEL[st] || Marks.LABEL.none;
+        btn.setAttribute('title', label);
+        btn.setAttribute('aria-label', label);
+      });
+    },
+
+    /** 按已保存的状态刷新所有按钮（页面重渲染后自愈用） */
+    refreshStates(units) {
+      units.forEach(unit => {
+        const hit = Status.get(unit.id);
+        Marks.setState(unit.id, hit ? hit.state : 'none', hit ? hit.entryId : '');
+      });
+    },
+
     /** 给一组单元挂按钮 */
     attach(units) {
       units.forEach(unit => {
@@ -3715,18 +3869,25 @@
         }
         // 主帖按钮挂在 article 内（跟原生收藏/下载同一行）；
         // 评论按钮挂在评论容器右上角。
+        // 状态决定图标与提示：未分析 ✦ / 排队中 ◔ / 分析中 ⟳ / 已分析 ✓ / 失败 !
+        const st = Status.get(unit.id);
+        const state = st ? st.state : 'none';
+        const isCard = !!(unit.data && unit.data.isCard);
+        const baseTitle = isCard ? '这条笔记（卡片摘要）'
+          : (unit.isRoot ? '这条帖子' : '这条评论（带上下文）');
         const btn = DOM.create('button', {
           className: Marks.MARK_CLASS,
-          text: '✦',
           attrs: {
             type: 'button',
             'data-apa-for': unit.id,
-            title: unit.data && unit.data.isCard ? 'AI 分析这条笔记（卡片摘要）'
-              : (unit.isRoot ? 'AI 分析这条帖子' : 'AI 分析这条评论（带上下文）'),
-            'aria-label': unit.data && unit.data.isCard ? 'AI 分析这条笔记'
-              : (unit.isRoot ? 'AI 分析这条帖子' : 'AI 分析这条评论')
+            'data-state': state
           }
         });
+        const glyph = DOM.create('span', { className: 'apa-glyph', text: Marks.GLYPH[state] || Marks.GLYPH.none });
+        btn.appendChild(glyph);
+        const label = (Marks.LABEL[state] || Marks.LABEL.none) + ' · ' + baseTitle;
+        btn.setAttribute('title', label);
+        btn.setAttribute('aria-label', label);
         DOM.on(btn, 'click', e => {
           e.preventDefault();
           e.stopPropagation();
@@ -3740,7 +3901,7 @@
     /** 收走已经不存在的单元上的按钮 */
     detachStale(units) {
       const alive = new Set(units.map(u => u.id));
-      document.querySelectorAll('[' + Marks.MARK_CLASS + ']').forEach(btn => {
+      document.querySelectorAll('.' + Marks.MARK_CLASS).forEach(btn => {
         const id = btn.getAttribute('data-apa-for');
         if (!alive.has(id)) {
           btn.remove();
@@ -3765,6 +3926,29 @@
      * 需要立刻看结果时，用面板里的「立即分析」。
      */
     onClick(unit, btn) {
+      const st = Status.get(unit.id);
+      const state = st ? st.state : 'none';
+
+      // 已经分析过了 → 直接把那份结果调出来，不重复分析
+      if (state === 'done' && st.entryId) {
+        Marks.markActive(unit, btn);
+        UI.open();
+        UI.showEntry(st.entryId);
+        return;
+      }
+      // 上次失败 → 重试
+      if (state === 'failed' && st.entryId) {
+        Worker.retry(st.entryId);
+        Marks.setState(unit.id, 'queued', st.entryId);
+        UI.toast('已重新排队');
+        return;
+      }
+      // 排队中 / 分析中 → 不重复提交
+      if (state === 'queued' || state === 'running') {
+        UI.toast(state === 'running' ? '正在分析中' : '已在后台排队');
+        return;
+      }
+
       if (UI.submitBusy) {
         UI.toast('正在入队，稍等一下');
         return;
@@ -3790,6 +3974,10 @@
           return;
         }
         const cache = adapter.refreshUnits();
+        // 状态自愈：页面重渲染后新挂的按钮要按已保存的状态显示图标
+        try {
+          Marks.refreshStates(cache.units || []);
+        } catch (e) { /* 忽略 */ }
         // 心跳：把 sweep 的运行情况写进 DOM，方便从外部确认脚本到底跑没跑
         try {
           let hb = document.getElementById('apa-heartbeat');
@@ -4370,7 +4558,7 @@
       this.setStatus('正在抓取快照…');
       try {
         const data = await Capture.run(focusEl);
-        const entry = await Worker.submit(data);
+        const entry = await Worker.submit(data, { unitId: data.unitId });
         const stats = Vault.queueStats();
         this.toast('已丢进后台（队列 ' + stats.queued + ' 条），你接着刷');
         this.setStatus('已在后台排队：' + Text.cut(entry.title || '', 30), 'ok');
@@ -4382,6 +4570,40 @@
       } finally {
         this.submitBusy = false;
       }
+    },
+
+    /**
+     * 把知识库里某一条分析结果调出来看。
+     * 点「已分析」的按钮时用 —— 不重新分析，直接看之前那份。
+     */
+    showEntry(entryId) {
+      const hit = Vault.find(entryId);
+      if (!hit) {
+        this.toast('找不到那条记录');
+        return;
+      }
+      this.build();
+      this.root.style.display = 'flex';
+      this.switchTab('vault');
+      // 展开那一天，并高亮那条
+      setTimeout(() => {
+        const item = this.root.querySelector('.apa-vault-item[data-entry="' + entryId + '"]');
+        if (!item) {
+          return;
+        }
+        // 它所在的那一天必须展开，否则点在折叠块里看不见
+        const day = item.closest('.apa-vault-day');
+        if (day) {
+          day.open = true;
+        }
+        item.style.outline = '2px solid var(--brand)';
+        item.style.borderRadius = '8px';
+        item.scrollIntoView({ block: 'center' });
+        setTimeout(() => {
+          item.style.outline = '';
+        }, 4000);
+      }, 150);
+      this.toast('已分析 · ' + Text.cut(hit.title || '', 24));
     },
 
     /**
@@ -4908,6 +5130,7 @@
       Images: Images,
       Marks: Marks,
       Store: Store,
+      Status: Status,
       Vault: Vault,
       Worker: Worker,
       Digest: Digest,
