@@ -76,7 +76,20 @@ Quoted links are listed in the prompt with their domain, and the model is told e
 
 ### The panel
 
-Left: a capture preview (the exact object that will be sent — author, text, images, link domains). Right: the analysis, streaming in.
+**The left column is a table of contents**:
+
+```
+▾ 2026-12-06              12 unread · 13 entries
+   ● This is the longest bear market in Bitcoin's history…
+   ○ Shocked, I heard Qwen4 35B has reached Opus4.8 level…
+   ○ it's dark inside
+```
+
+Day → which posts you analysed that day, two levels. Each entry is marked **read / unread**: unread is an amber dot, read is a grey hollow ring; each day shows its unread count. Click one and the analysis opens on the right, and it flips to read.
+
+"Analysed" and "read" are different things — while the backend works you may be scrolling something else, so an entry only counts as read once you've actually opened it.
+
+Right: the analysis, streaming in.
 
 **Colours follow your system appearance**: switch macOS between light and dark and the UI follows immediately — no reload, no setting to toggle. The scrollbars are slim and rounded, with a colour tuned for each mode.
 
