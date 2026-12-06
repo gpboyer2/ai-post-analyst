@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0623
+// @version      2026.12.0624
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -95,7 +95,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0623',
+    VERSION: '2026.12.0624',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -811,6 +811,23 @@
         Vault.setQueue(q);
       }
       return merged;
+    },
+
+    /**
+     * 标记一条为已读 / 未读。
+     *
+     * 「分析完」不等于「看过了」—— 后台跑完时人可能在刷别的。
+     * 所以条目上单独记一个 read 标记，用户真的点开看过才置为已读。
+     */
+    setRead(id, read) {
+      const hit = Vault.find(id);
+      if (!hit) {
+        return null;
+      }
+      return Vault.put(Object.assign({}, hit, {
+        read: read !== false,
+        readAt: read !== false ? Date.now() : 0
+      }));
     },
 
     /** 某天的条目数 */
@@ -3660,6 +3677,44 @@
      * ------------------------------------------------------------- */
     .apa-host-post{position:relative}
 
+    /* ---- 左栏目录树 ------------------------------------------------
+     * 天 → 当天分析过哪些帖子 → 每条有已读/未读
+     * ------------------------------------------------------------- */
+    #${PANEL_ID} .apa-toc-day{margin-bottom:4px}
+    #${PANEL_ID} .apa-toc-day>summary{cursor:pointer;list-style:none;user-select:none;
+      display:flex;align-items:center;gap:6px;padding:7px 8px;border-radius:7px;font-size:12.5px;
+      color:var(--fg);font-weight:600}
+    #${PANEL_ID} .apa-toc-day>summary::-webkit-details-marker{display:none}
+    #${PANEL_ID} .apa-toc-day>summary:hover{background:var(--bg-soft)}
+    #${PANEL_ID} .apa-toc-day>summary:before{content:"▸";color:var(--brand);font-size:10px;flex:none}
+    #${PANEL_ID} .apa-toc-day[open]>summary:before{content:"▾"}
+    #${PANEL_ID} .apa-toc-day[open]>summary{background:var(--bg-soft)}
+    #${PANEL_ID} .apa-toc-date{color:var(--fg)}
+    #${PANEL_ID} .apa-toc-count{margin-left:auto;font-size:10.5px;color:var(--fg-mute);font-weight:400;
+      display:flex;align-items:center;gap:5px}
+    /* 未读数：一个实心小点 + 数字 */
+    #${PANEL_ID} .apa-toc-unread{background:var(--warn);color:#fff;border-radius:999px;
+      padding:0 5px;font-size:10px;line-height:15px;min-width:15px;text-align:center;font-weight:600}
+    #${PANEL_ID} .apa-toc-items{margin:2px 0 8px 6px;padding-left:7px;border-left:1px solid var(--line)}
+    #${PANEL_ID} .apa-toc-item{display:flex;align-items:flex-start;gap:6px;padding:5px 7px;border-radius:6px;
+      cursor:pointer;font-size:12px;line-height:1.45;color:var(--fg-dim)}
+    #${PANEL_ID} .apa-toc-item:hover{background:var(--bg-soft);color:var(--fg)}
+    #${PANEL_ID} .apa-toc-item.on{background:var(--brand-soft);color:var(--fg)}
+    #${PANEL_ID} .apa-toc-item.read{color:var(--fg-mute)}
+    #${PANEL_ID} .apa-toc-item .apa-dot{flex:none;width:7px;height:7px;border-radius:50%;
+      margin-top:5px;background:var(--warn)}
+    #${PANEL_ID} .apa-toc-item.read .apa-dot{background:transparent;border:1.5px solid var(--fg-mute)}
+    #${PANEL_ID} .apa-toc-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+      display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+    #${PANEL_ID} .apa-toc-meta{font-size:10.5px;color:var(--fg-mute);margin-top:2px;
+      display:flex;gap:6px;align-items:center}
+    #${PANEL_ID} .apa-toc-badge{font-size:10px;padding:0 5px;border-radius:999px;border:1px solid var(--line);
+      color:var(--fg-mute);flex:none}
+    #${PANEL_ID} .apa-toc-badge.state-done{color:var(--ok);border-color:var(--ok)}
+    #${PANEL_ID} .apa-toc-badge.state-failed{color:var(--err);border-color:var(--err)}
+    #${PANEL_ID} .apa-toc-badge.state-running{color:var(--warn);border-color:var(--warn)}
+    #${PANEL_ID} .apa-toc-empty{padding:10px 8px;color:var(--fg-mute);font-size:11.5px;line-height:1.6}
+
     /* 版本角标：跟随系统外观 */
     #apa-version{color:var(--brand);background:var(--glass);border:1px solid var(--glass-line)}
 
@@ -3792,6 +3847,9 @@
       display:flex;justify-content:space-between;align-items:center;gap:8px}
     #${PANEL_ID} .apa-left-body{flex:1;overflow-y:auto;padding:12px}
     #${PANEL_ID} .apa-right{flex:1;display:flex;flex-direction:column;min-height:0}
+    /* 抓取预览：收在右栏顶部的一条窄条里，要看才展开 */
+    #${PANEL_ID} .apa-preview{display:none;flex:none;max-height:46%;overflow-y:auto;
+      border-bottom:1px solid var(--line);padding:12px 18px;background:var(--bg-soft)}
     #${PANEL_ID} .apa-out{flex:1;overflow-y:auto;padding:18px 22px;line-height:1.75}
     #${PANEL_ID} .apa-out h1,#${PANEL_ID} .apa-out h2,#${PANEL_ID} .apa-out h3,#${PANEL_ID} .apa-out h4{
       color:var(--brand);margin:1.4em 0 .6em;line-height:1.4}
@@ -4144,10 +4202,9 @@
         '  </div>',
         '  <div class="apa-body">',
         '    <div class="apa-left">',
-        '      <div class="apa-left-head"><span>抓取预览</span><button type="button" data-act="refresh" title="重新抓取">↻</button></div>',
-        '      <div class="apa-left-body apa-scroll" data-el="preview">',
-        '        <div class="apa-empty">还没抓取</div>',
-        '      </div>',
+        '      <div class="apa-left-head"><span>目录</span>'
+          + '<button type="button" data-act="refresh" title="重新抓取">↻</button></div>',
+        '      <div class="apa-left-body apa-scroll" data-el="preview"></div>',
         '    </div>',
         '    <div class="apa-right">',
         '      <div class="apa-tabs">',
@@ -4157,6 +4214,7 @@
         '        <span class="apa-tab" data-tab="vault">知识库</span>',
         '        <span class="apa-status" data-el="status"></span>',
         '      </div>',
+        '      <div class="apa-preview" data-el="previewBox"></div>',
         '      <div class="apa-out apa-scroll" data-el="out">',
         '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它会抓下快照丢进后台，你接着刷，这里会实时出现模型的思考与输出</div>',
         '      </div>',
@@ -4180,6 +4238,16 @@
       const root = this.root;
       DOM.on(root.querySelector('.apa-mask'), 'click', () => this.close());
       DOM.on(root.querySelector('[data-act="close"]'), 'click', () => this.close());
+      // 目录：点某一条 → 打开它，并置为已读
+      DOM.on(root.querySelector('[data-el="preview"]'), 'click', e => {
+        const item = DOM.closest(e.target, '[data-toc-entry]');
+        if (!item) {
+          return;
+        }
+        e.stopPropagation();
+        this.openFromToc(item.getAttribute('data-toc-entry'));
+      });
+
       DOM.on(root.querySelector('[data-act="submit"]'), 'click', () => this.submitToBackground());
       DOM.on(root.querySelector('[data-act="vault"]'), 'click', () => this.openPanel('vault'));
       DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
@@ -4255,6 +4323,7 @@
     open() {
       this.build();
       this.root.style.display = 'flex';
+      this.renderToc();
     },
 
     close() {
@@ -4280,11 +4349,83 @@
     },
 
     // ---- 抓取预览 ----
-    renderPreview(data) {
+    /**
+     * 左栏目录树。
+     *
+     * 结构：一天 → 当天分析过哪些帖子 → 每条标已读/未读。
+     *
+     *   ▾ 2026-12-06            3 未读
+     *      ● 某某说的那句话…        帖子
+     *      ○ 另一条…              评论
+     *
+     * 「已读/未读」是独立于分析状态的另一件事：
+     *   分析完 ≠ 看过。后台跑的时候人可能在刷别的，
+     *   所以只有用户真的点开看过，才置为已读。
+     */
+    renderToc() {
       const box = this.el('preview');
       if (!box) {
         return;
       }
+      const days = Vault.days();
+      if (!days.length) {
+        box.innerHTML = '<div class="apa-toc-empty">还没有分析过任何内容。<br><br>'
+          + '点页面上任意一条帖子或评论旁边的 ✦，它会抓下快照丢进后台，'
+          + '这里就会出现当天的目录。</div>';
+        return;
+      }
+
+      const lines = [];
+      days.forEach((day, di) => {
+        const list = Vault.day(day);
+        const unread = list.filter(e => e.status === 'done' && !e.read).length;
+        const total = list.length;
+        lines.push('<details class="apa-toc-day"' + (di === 0 ? ' open' : '') + '>');
+        lines.push('<summary>');
+        lines.push('<span class="apa-toc-date">' + Text.escape(day) + '</span>');
+        lines.push('<span class="apa-toc-count">');
+        if (unread > 0) {
+          lines.push('<span class="apa-toc-unread">' + unread + '</span>');
+        }
+        lines.push('<span>' + total + ' 条</span>');
+        lines.push('</span>');
+        lines.push('</summary>');
+        lines.push('<div class="apa-toc-items">');
+
+        if (!list.length) {
+          lines.push('<div class="apa-toc-empty">这天没有条目</div>');
+        }
+        list.forEach(e => {
+          const isRead = !!e.read;
+          const stateLabel = { queued: '排队', running: '分析中', done: '', failed: '失败' }[e.status] || '';
+          lines.push('<div class="apa-toc-item' + (isRead ? ' read' : '')
+            + (this.currentEntryId === e.id ? ' on' : '') + '" data-toc-entry="' + e.id + '">');
+          lines.push('<span class="apa-dot"></span>');
+          lines.push('<div class="apa-toc-text">' + Text.escape(e.title || '(无标题)') + '</div>');
+          lines.push('</div>');
+          lines.push('<div class="apa-toc-meta" style="margin:-4px 0 2px 20px">');
+          lines.push('<span>@' + Text.escape(e.author || '未知') + '</span>');
+          lines.push('<span>' + (e.kind === 'comment' ? '评论' : '帖子') + '</span>');
+          if (stateLabel) {
+            lines.push('<span class="apa-toc-badge state-' + e.status + '">' + stateLabel + '</span>');
+          }
+          lines.push('</div>');
+        });
+        lines.push('</div>');
+        lines.push('</details>');
+      });
+      box.innerHTML = lines.join('');
+    },
+
+    renderPreview(data) {
+      // 抓取预览现在渲染到「送入模型的内容」标签的上方 ——
+      // 左栏改成了目录树。预览里的图片缩略图、链接域名是 prompt 里没有的，
+      // 所以仍然要留着给人看。
+      const box = this.el('previewBox');
+      if (!box) {
+        return;
+      }
+      box.style.display = 'block';
       if (!data) {
         box.innerHTML = '<div class="apa-empty">还没抓取</div>';
         return;
@@ -4565,6 +4706,60 @@
       }
     },
 
+    /**
+     * 打开目录里的某一条：显示它的分析，并置为已读。
+     * 「分析完」和「看过了」是两件事 —— 只有真的点开看过，才算已读。
+     */
+    openFromToc(entryId) {
+      const hit = Vault.find(entryId);
+      if (!hit) {
+        return;
+      }
+      this.currentEntryId = entryId;
+      // 置为已读
+      if (!hit.read) {
+        Vault.setRead(entryId, true);
+      }
+      this.build();
+      this.root.style.display = 'flex';
+
+      const out = this.el('out');
+      const status = this.el('status');
+      this.lastAnalysis = hit.analysis || '';
+      this.lastReasoning = '';
+      this.setSub(hit.title || '');
+
+      if (hit.status === 'done' && hit.analysis) {
+        this.switchTab('result');
+        out.innerHTML = this.renderStream(hit.analysis, '');
+        this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
+      } else if (hit.status === 'failed') {
+        this.switchTab('result');
+        out.innerHTML = '<div class="apa-empty">分析失败：' + Text.escape(hit.error || '未知原因')
+          + '<br><br><button type="button" data-act="retry" data-entry="' + entryId + '">重试</button></div>';
+        this.setStatus('分析失败：' + (hit.error || ''), 'err');
+      } else {
+        // 排队中 / 分析中 → 订阅实时输出
+        this.switchTab('result');
+        out.innerHTML = '<div class="apa-empty">' + (hit.status === 'running' ? '正在分析…' : '排队中…')
+          + '下面会实时出现模型的思考与输出</div>';
+        this.setStatus(hit.status === 'running' ? '正在分析…' : '排队中…');
+        this._unwatch = Worker.listen(entryId, (type, payload) => {
+          if (type === 'delta') {
+            const now = Date.now();
+            if (now - (this._lastRender || 0) > 80) {
+              this._lastRender = now;
+              out.innerHTML = this.renderStream(payload.full || '', payload.think || '');
+              out.scrollTop = out.scrollHeight;
+            }
+          } else if (type === 'done') {
+            this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
+          }
+        });
+      }
+      this.renderToc();
+    },
+
     /** 生成某天的汇总 */
     async buildDigest(day) {
       if (this.digestBusy) {
@@ -4596,6 +4791,7 @@
     openPanel(tab) {
       this.build();
       this.root.style.display = 'flex';
+      this.renderToc();
       if (tab) {
         this.switchTab(tab);
       }
@@ -5176,9 +5372,12 @@
     // 后台任务完成时的安静通知
     Worker.notify = (kind, entryId) => {
       Notifier.onWorker(kind, entryId);
-      // 知识库页开着就顺手刷新一下，用户不用手动切
-      if (UI.root && UI.root.style.display !== 'none' && UI.tab === 'vault') {
-        UI.renderVault();
+      // 面板开着就刷新目录（多了条目 / 状态变了 / 未读数变了）
+      if (UI.root && UI.root.style.display !== 'none') {
+        UI.renderToc();
+        if (UI.tab === 'vault') {
+          UI.renderVault();
+        }
       }
     };
     Logger.log('已启动 · 平台', PLATFORM);
