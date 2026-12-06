@@ -143,7 +143,7 @@ The mechanics:
 - **The queue is serial.** One request at a time, so it never competes with your browsing.
 - **A failure only marks that entry** — it doesn't block the rest. Failed entries offer a retry when opened.
 
-There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0640`) so you can tell at a glance which build is installed.
+There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0643`) so you can tell at a glance which build is installed.
 
 ---
 
@@ -185,7 +185,7 @@ Open `tampermonkey/ai-post-analyst.user.js`; Tampermonkey pops up an install pag
 
 **Updating later**: open the same file again → the *Update userscript* page appears → click **Update** (the button at the bottom of the page, not the small "Install" icon in the top right).
 
-To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0640`. Reload to see it.
+To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0643`. Reload to see it.
 
 ### 3. Make sure your local magpie is running
 
@@ -361,6 +361,13 @@ Re-injecting the script (debugging, or a duplicate load) tears down the previous
 ### Self-healing ✦ buttons
 
 X re-renders whole blocks. The script re-attaches the buttons within 1.5 s and removes the ones whose post is gone.
+
+### Quote chains dug to the end, X Articles read in full
+
+- **Quote chains**: when a post quotes a post that quotes another post, the script walks the chain **recursively to the end** (up to 5 levels) via the syndication endpoint. Every layer's text, full long-post body and link card reach the model, labelled with its depth and who quoted whom.
+- **X Articles**: when a post links to an X long-form article (`x.com/<handle>/article/<id>` or `/i/article/<id>`), the script opens it in a hidden same-origin iframe and hands the model the **full text plus the links inside it**.
+
+If something can't be fetched, the script leaves it empty rather than inventing content.
 
 ### Only real replies count as comments
 

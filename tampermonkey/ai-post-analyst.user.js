@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0640
+// @version      2026.12.0643
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -16,6 +16,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
+// @connect      cdn.syndication.twimg.com
 // @run-at       document-idle
 // @noframes
 // @homepageURL  https://github.com/gpboyer2/ai-post-analyst
@@ -99,7 +100,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0640',
+    VERSION: '2026.12.0643',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -134,6 +135,12 @@
     MAX_IMAGES: 4,            // 一次最多送几张图
     MAX_IMAGE_BYTES: 3 * 1024 * 1024, // 单张图的字节上限（超过就换小图）
     IMAGE_FETCH_TIMEOUT: 20000,
+
+    // ---- 深挖（引用链 + X 长文）----
+    DEEP_FETCH_TIMEOUT: 15000,  // 单次接口请求超时
+    DEEP_QUOTE_MAX_DEPTH: 5,   // 引用链最多挖几层
+    DEEP_ARTICLE_TIMEOUT: 25000, // 长文抓取超时
+    DEEP_MAX_ARTICLE_CHARS: 20000, // 长文正文最多送多少字
 
     // ---- 平台选择器（改版只改这里）----
     SEL: {
@@ -1182,6 +1189,365 @@
     return best;
   }
 
+  // ==================================================================
+  // 2.9 深挖层：引用链 + X 长文
+  // ------------------------------------------------------------------
+  // 需求：
+  //   1. 帖子引用了帖子、被引用的帖又引用了帖……要把这条引用链**挖到底**，
+  //      不能只取第一层。
+  //   2. 帖子链接到 X 内部的长文（Article），要把长文正文挖出来。
+  //
+  // 为什么不用 DOM：
+  //   - X 在时间线上只渲染一层引用（嵌套的就不再渲染），DOM 里看不到更深；
+  //   - 长文正文在另一个视图里，当前页面根本没有。
+  // 所以这里走两条独立通道：
+  //   - 引用链：syndication 公开接口，逐层递归（每层带 quoted_tweet）。
+  //   - 长文：同源隐藏 iframe 打开 x.com 的文章页，从渲染后的 DOM 里取正文。
+  // ==================================================================
+  const Deep = {
+    /** syndication 接口的 token 算法（公开接口自带校验） */
+    token(id) {
+      const n = Number(id);
+      if (!isFinite(n) || n <= 0) {
+        return '';
+      }
+      return String(Math.floor((n / 1e15) * Math.PI)).replace(/0/g, '').slice(0, 16);
+    },
+
+    /** 抓一个状态 id 的原始数据（GM 通道优先，退回 fetch） */
+    fetchTweet(id) {
+      const url = 'https://cdn.syndication.twimg.com/tweet-result?id=' + encodeURIComponent(id)
+        + '&lang=zh&token=' + this.token(id);
+      if (typeof GM_xmlhttpRequest === 'function') {
+        return new Promise(resolve => {
+          let done = false;
+          const finish = (value) => {
+            if (done) {
+              return;
+            }
+            done = true;
+            resolve(value);
+          };
+          const timer = setTimeout(() => finish(null), CONFIG.DEEP_FETCH_TIMEOUT);
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url: url,
+            timeout: CONFIG.DEEP_FETCH_TIMEOUT,
+            onload(res) {
+              clearTimeout(timer);
+              if (!res || res.status < 200 || res.status >= 300) {
+                finish(null);
+                return;
+              }
+              try {
+                finish(JSON.parse(res.responseText || '{}'));
+              } catch (error) {
+                finish(null);
+              }
+            },
+            onerror() {
+              clearTimeout(timer);
+              finish(null);
+            },
+            ontimeout() {
+              clearTimeout(timer);
+              finish(null);
+            }
+          });
+        });
+      }
+      return fetch(url, { credentials: 'omit' })
+        .then(res => (res.ok ? res.json() : null))
+        .catch(() => null);
+    },
+
+    /** 把一条原始数据整理成统一的引用条目 */
+    shapeTweet(raw) {
+      if (!raw || !raw.id_str) {
+        return null;
+      }
+      const user = raw.user || {};
+      const item = {
+        id: String(raw.id_str),
+        author: user.name || '',
+        handle: user.screen_name || '',
+        text: String(raw.text || ''),
+        createdAt: raw.created_at || '',
+        url: 'https://x.com/' + (user.screen_name || 'i') + '/status/' + raw.id_str,
+        likes: raw.favorite_count != null ? String(raw.favorite_count) : '',
+        replies: raw.reply_count != null ? String(raw.reply_count) : '',
+        // 引用了谁（被引用者）
+        quotedHandle: (raw.in_reply_to_screen_name || '') || '',
+        // 卡片（外部链接预览）
+        card: null,
+        // 引用了谁（主动引用）
+        quoteOf: null,
+        // 这是被引用的那层
+        depth: 0,
+        // 长推文（note_tweet）正文
+        longText: ''
+      };
+      const card = raw.card || raw.card_data;
+      if (card && typeof card === 'object') {
+        item.card = {
+          title: String(card.title || card.name || ''),
+          text: String(card.text || card.description || ''),
+          domain: String(card.display_url || card.domain || ''),
+          url: String(card.url || card.expanded_url || '')
+        };
+      }
+      const quoted = raw.quoted_tweet;
+      if (quoted && quoted.id_str) {
+        item.quoteOf = {
+          id: String(quoted.id_str),
+          author: (quoted.user && quoted.user.name) || '',
+          handle: (quoted.user && quoted.user.screen_name) || '',
+          text: String(quoted.text || ''),
+          url: 'https://x.com/' + ((quoted.user && quoted.user.screen_name) || 'i') + '/status/' + quoted.id_str
+        };
+      }
+      // 长推文正文：note_tweet 里只有 id，正文在别处；这里先标记，
+      // 由 expandNoteTweet 单独取（取不到就留空，不编造）。
+      if (raw.note_tweet && raw.note_tweet.text) {
+        item.longText = String(raw.note_tweet.text || '');
+      }
+      return item;
+    },
+
+    /**
+     * 递归挖引用链。
+     *
+     * 从某个状态 id 出发，逐层取它引用的帖子，一直挖到没有下一层为止。
+     * 每层都返回整理好的条目；失败的那层跳过，不影响其它层。
+     */
+    async quoteChain(rootId, maxDepth) {
+      const limit = Math.max(1, Math.min(Number(maxDepth) || CONFIG.DEEP_QUOTE_MAX_DEPTH, 8));
+      const chain = [];
+      const seen = new Set();
+      let currentId = String(rootId || '');
+      for (let depth = 0; depth < limit && currentId; depth++) {
+        if (seen.has(currentId)) {
+          break;
+        }
+        seen.add(currentId);
+        let raw = null;
+        try {
+          raw = await this.fetchTweet(currentId);
+        } catch (error) {
+          raw = null;
+        }
+        const item = this.shapeTweet(raw);
+        if (!item) {
+          break;
+        }
+        item.depth = depth;
+        // 展开这一层引用的下一层
+        if (item.quoteOf) {
+          chain.push({ item: item, quoted: item.quoteOf });
+          currentId = item.quoteOf.id;
+          continue;
+        }
+        // 没有引用了，但可能是「长推文」，再试一次长文展开
+        const long = await this.expandNoteTweet(raw);
+        if (long) {
+          item.longText = long;
+        }
+        chain.push({ item: item, quoted: null });
+        break;
+      }
+      return chain;
+    },
+
+    /**
+     * 取长推文（note_tweet）正文。
+     *
+     * note_tweet 字段只给一个 id，正文要另取；
+     * 取不到就返回空字符串 —— 宁可没有，也不要编造内容。
+     */
+    async expandNoteTweet(raw) {
+      if (!raw || !raw.note_tweet || raw.note_tweet.text) {
+        return (raw && raw.note_tweet && raw.note_tweet.text) || '';
+      }
+      const noteId = String(raw.note_tweet.id || '');
+      if (!noteId) {
+        return '';
+      }
+      // note_tweet.id 是 base64 编码的 "NoteTweetResults:<数字 id>"
+      let numericId = '';
+      try {
+        const padded = noteId.replace(/-/g, '+').replace(/_/g, '/')
+          + '='.repeat((4 - noteId.length % 4) % 4);
+        const decoded = atob(padded);
+        const m = decoded.match(/(\d{10,})$/);
+        numericId = m ? m[1] : '';
+      } catch (error) {
+        numericId = '';
+      }
+      if (!numericId) {
+        return '';
+      }
+      const data = await this.fetchTweet(numericId);
+      return data && data.note_tweet && data.note_tweet.text
+        ? String(data.note_tweet.text || '')
+        : '';
+    },
+
+    /**
+     * 挖 X 长文（Article）正文。
+     *
+     * 长文在 x.com/<handle>/article/<id> 或 x.com/i/article/<id>，
+     * 用**同源隐藏 iframe**打开（x.com 页面同源，能读到渲染后的 DOM），
+     * 从里头的正文容器取出全文与其中的链接。
+     */
+    fetchArticle(url) {
+      return new Promise(resolve => {
+        let settled = false;
+        const finish = (value) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          try {
+            if (frame && frame.parentNode) {
+              frame.parentNode.removeChild(frame);
+            }
+          } catch (error) {
+            /* 忽略 */
+          }
+          resolve(value);
+        };
+        const timer = setTimeout(() => finish(null), CONFIG.DEEP_ARTICLE_TIMEOUT);
+        const frame = DOM.create('iframe', {
+          attrs: {
+            src: url,
+            'aria-hidden': 'true',
+            sandbox: 'allow-scripts allow-same-origin'
+          },
+          style: {
+            position: 'fixed',
+            left: '-9999px',
+            top: '0',
+            width: '900px',
+            height: '700px',
+            border: '0',
+            visibility: 'hidden'
+          }
+        });
+        DOM.on(frame, 'load', () => {
+          clearTimeout(timer);
+          try {
+            const doc = frame.contentDocument;
+            if (!doc) {
+              finish(null);
+              return;
+            }
+            const view = doc.querySelector('[data-testid="twitterArticleReadView"]');
+            if (!view) {
+              // 没有文章视图 → 这不是一篇长文（可能是登录墙或 404），不硬凑
+              finish(null);
+              return;
+            }
+            const scope = view;
+            const titleEl = scope.querySelector('h1, [data-testid="twitterArticleTitle"]');
+            const title = titleEl ? String(titleEl.textContent || '').trim() : '';
+            // 正文段落：只在正文容器里取。
+            // 绝不用 [dir="auto"] 全页兜底 —— 那会把侧边栏导航一起抓进来。
+            const rich = scope.querySelector('[data-testid="twitterArticleRichTextView"]') || scope;
+            const paras = Array.prototype.slice.call(rich.querySelectorAll('p, li, h2, h3, blockquote'))
+              .map(el => String(el.textContent || '').trim())
+              .filter(t => t.length > 1);
+            const unique = [];
+            paras.forEach(t => {
+              if (unique.indexOf(t) === -1) {
+                unique.push(t);
+              }
+            });
+            const body = unique.join('\n\n');
+            if (!body && !title) {
+              finish(null);
+              return;
+            }
+            // 正文里的链接
+            const links = [];
+            const seen = new Set();
+            Array.prototype.slice.call(scope.querySelectorAll('a[href]')).forEach(a => {
+              const href = a.getAttribute('href') || '';
+              if (!href || seen.has(href)) {
+                return;
+              }
+              if (href.indexOf('x.com') === 0 && href.indexOf('/status/') === -1) {
+                return;
+              }
+              seen.add(href);
+              links.push({ url: href, text: String(a.textContent || '').trim().slice(0, 120) });
+            });
+            finish({
+              url: url,
+              title: title,
+              text: body,
+              links: links.slice(0, 30)
+            });
+          } catch (error) {
+            finish(null);
+          }
+        });
+        DOM.mount(frame);
+      });
+    },
+
+    /**
+     * 把页面上的引用信息整理成「待挖的清单」。
+     * 引用帖的 id 从 DOM 里的 status 链接取。
+     */
+    collectQuoteTargets(rootArticle) {
+      const out = [];
+      if (!rootArticle) {
+        return out;
+      }
+      const frames = rootArticle.querySelectorAll('[data-slot="embedded-tweet-frame"]');
+      Array.prototype.forEach.call(frames, frame => {
+        const links = frame.querySelectorAll('a[href*="/status/"]');
+        for (let i = 0; i < links.length; i++) {
+          const m = (links[i].getAttribute('href') || '').match(/\/status\/(\d+)/);
+          if (m && out.indexOf(m[1]) === -1) {
+            out.push(m[1]);
+          }
+        }
+      });
+      return out;
+    },
+
+    /**
+     * 把页面上出现的 X 长文链接收集起来。
+     * 形态：x.com/<handle>/article/<id> 或 x.com/i/article/<id>
+     *
+     * 注意：要排除 X 自己的功能页（compose/articles、support.x.com/articles/…）
+     * —— 那不是长文，打开了也只会得到「未找到页面」。
+     */
+    collectArticleLinks(rootArticle) {
+      const out = [];
+      if (!rootArticle) {
+        return out;
+      }
+      const links = rootArticle.querySelectorAll('a[href*="/article/"]');
+      Array.prototype.forEach.call(links, a => {
+        const href = a.getAttribute('href') || '';
+        if (!href || out.indexOf(href) !== -1) {
+          return;
+        }
+        // 只要真正的长文：<handle>/article/<id> 或 /i/article/<id>
+        if (!/\/article\/\d+/.test(href)) {
+          return;
+        }
+        if (href.indexOf('/compose/') !== -1) {
+          return;
+        }
+        out.push(href);
+      });
+      return out;
+    }
+  };
+
   const XAdapter = {
     platform: 'x',
 
@@ -1814,6 +2180,8 @@
         comments: comments,
         focus: focus ? toComment(focus) : null,
         context: context,
+        // 主帖的 DOM 节点（深挖引用链/长文时要用）
+        rootEl: root ? root.el : null,
         // 页面形态：对话页（详情）还是时间线（首页）
         isConversation: isConversation
       };
@@ -2345,6 +2713,9 @@
         }
         const parsed = adapter.parse(focusEl);
         const comments = (parsed.comments || []).slice(0, settings.maxComments);
+        // 深挖：引用链挖到底 + X 长文正文取回。
+        // 只在详情页（有主帖 id）时做，时间线上没有可挖的引用链。
+        const deep = await this.deepen(parsed, focusEl);
         // 焦点单元的稳定标识。
         // 优先用调用方直接给的 unitId —— 从 DOM 反查不可靠：
         // unit.el 是文章本身，按钮是它的**子节点**，
@@ -2373,6 +2744,9 @@
           comments: comments,
           focus: parsed.focus || null,
           context: parsed.context || null,
+          // 深挖结果：引用链 + 长文
+          quoteChain: deep.quoteChain,
+          articles: deep.articles,
           // 详情页=对话页（有评论区上下文）；发现页卡片=不是
           isConversation: parsed.isConversation !== false
         };
@@ -2381,6 +2755,48 @@
           release();
         }
       }
+    },
+
+    /**
+     * 深挖：引用链 + 长文。
+     *
+     * 引用链：从主帖开始逐层往下挖（被引用的帖又引用了帖，就继续挖）。
+     * 长文：把页面上出现的 X 长文链接逐个打开取正文。
+     */
+    async deepen(parsed, focusEl) {
+      const result = { quoteChain: [], articles: [] };
+      if (PLATFORM !== 'x') {
+        return result;
+      }
+      const rootEl = parsed.rootEl || null;
+      const articleEl = rootEl || (focusEl && focusEl.closest ? focusEl.closest('article') : null);
+      const rootId = XAdapter.focalId();
+
+      // --- 引用链 ---
+      if (rootId) {
+        try {
+          const chain = await Deep.quoteChain(rootId, CONFIG.DEEP_QUOTE_MAX_DEPTH);
+          result.quoteChain = chain;
+        } catch (error) {
+          Logger.warn('引用链深挖失败：', error && error.message);
+        }
+      }
+
+      // --- X 长文 ---
+      const links = Deep.collectArticleLinks(articleEl);
+      for (let i = 0; i < links.length && i < 3; i++) {
+        const href = links[i];
+        const abs = href.startsWith('http') ? href : location.origin + href;
+        try {
+          const art = await Deep.fetchArticle(abs);
+          if (art) {
+            result.articles.push(art);
+          }
+        } catch (error) {
+          Logger.warn('长文抓取失败：', href);
+        }
+      }
+      return result;
     }
   };
 
@@ -2671,6 +3087,9 @@
         comments: JSON.parse(JSON.stringify(data.comments || [])),
         focus: data.focus ? JSON.parse(JSON.stringify(data.focus)) : null,
         context: data.context ? JSON.parse(JSON.stringify(data.context)) : null,
+        // 深挖结果：引用链 + X 长文正文
+        quoteChain: JSON.parse(JSON.stringify(data.quoteChain || [])),
+        articles: JSON.parse(JSON.stringify(data.articles || [])),
         isConversation: data.isConversation !== false
       };
 
@@ -2971,6 +3390,80 @@
       lines.push('');
       lines.push('正文：');
       lines.push(Text.clip(post.text || '（未取到正文）', CONFIG.MAX_POST_CHARS));
+      lines.push('');
+      lines.push(this.quoteChainBlock(data));
+      lines.push(this.articleBlock(data));
+      return lines.join('\n');
+    },
+
+    /**
+     * 引用链块：把「这条帖引用了谁、被引用的帖又引用了谁……」整条链列出来。
+     *
+     * 每一层都标明引用方向和层数，模型才能判断「作者到底在回应谁」。
+     */
+    quoteChainBlock(data) {
+      const chain = Array.isArray(data.quoteChain) ? data.quoteChain : [];
+      if (!chain.length) {
+        return '';
+      }
+      const lines = ['## 引用链（从这条帖往下，逐层挖掘）'];
+      chain.forEach(entry => {
+        const item = entry.item || {};
+        const who = item.handle ? '@' + item.handle : (item.author || '匿名');
+        const depth = item.depth || 0;
+        lines.push('');
+        lines.push('【第 ' + depth + ' 层 · ' + who + '】' + (item.createdAt ? ' ' + item.createdAt : ''));
+        if (item.url) {
+          lines.push('地址：' + item.url);
+        }
+        if (item.text) {
+          lines.push('正文：' + Text.clip(item.text, CONFIG.MAX_COMMENT_CHARS * 2));
+        }
+        if (item.longText) {
+          lines.push('（这条是长推文，完整正文）');
+          lines.push(Text.clip(item.longText, CONFIG.MAX_POST_CHARS));
+        }
+        if (item.card && (item.card.title || item.card.text)) {
+          lines.push('链接卡片：' + (item.card.title || '') + (item.card.text ? ' —— ' + item.card.text : '')
+            + (item.card.domain ? '（' + item.card.domain + '）' : ''));
+        }
+        if (item.quotedHandle) {
+          lines.push('（它是在回复 @' + item.quotedHandle + '）');
+        }
+      });
+      lines.push('');
+      lines.push('请把这条链当成完整材料一起判断：作者引用的原始出处是什么、'
+        + '中间哪一层改了口、有没有断章取义。');
+      return lines.join('\n');
+    },
+
+    /**
+     * X 长文块：把帖子链到的 X 长文（Article）正文整篇交给模型。
+     */
+    articleBlock(data) {
+      const arts = Array.isArray(data.articles) ? data.articles : [];
+      if (!arts.length) {
+        return '';
+      }
+      const lines = ['## 链接到的 X 长文（正文已抓取）'];
+      arts.forEach(art => {
+        lines.push('');
+        if (art.title) {
+          lines.push('标题：' + art.title);
+        }
+        lines.push('地址：' + art.url);
+        lines.push('');
+        lines.push(Text.clip(art.text || '（未取到正文）', CONFIG.DEEP_MAX_ARTICLE_CHARS));
+        if (art.links && art.links.length) {
+          lines.push('');
+          lines.push('长文里引用的链接：');
+          art.links.slice(0, 10).forEach(l => {
+            lines.push('- ' + (l.text ? l.text + ' → ' : '') + l.url);
+          });
+        }
+      });
+      lines.push('');
+      lines.push('长文是原文出处，正文里的说法都要能回到它上面核对。');
       return lines.join('\n');
     },
 
@@ -3231,6 +3724,9 @@
       lines.push(this.postBlock(data));
       lines.push('');
       lines.push(this.commentBlock(data.comments || []));
+      lines.push('');
+      lines.push(this.quoteChainBlock(data));
+      lines.push(this.articleBlock(data));
       lines.push('');
       lines.push('## 已经生成的分析');
       lines.push(String(analysis || ''));
@@ -5561,6 +6057,7 @@
       Presets: Presets,
       Vault: Vault,
       Worker: Worker,
+      Deep: Deep,
       Notifier: Notifier,
       Exporter: Exporter
     };
