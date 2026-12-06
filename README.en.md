@@ -30,7 +30,7 @@ This is the part that separates it from an ordinary "AI summarizer":
 
 | What you click | What gets analyzed | What comes along with it |
 |---|---|---|
-| **The floating ✦** (bottom right) | The **main post** on the current page | Every reply in the thread |
+| **The ✦ on a post/comment** | The one you clicked (the main post is just one of them) | The thread it replies to, same-level discussion and the quoted post |
 | **The ✦ beside a post or comment** | **That one** post or comment | The post it replies to, the rest of its sibling discussion, the post it quotes |
 
 **Why does clicking a comment need context?**
@@ -100,7 +100,6 @@ Right: the analysis, streaming in.
 | Button | What it does |
 |---|---|
 | **Queue in background** | Snapshot the page, drop it in the queue, **keep browsing** |
-| **Knowledge base** | Everything you've analyzed, grouped by day, with digest and export |
 | **Adversarial review** | Make the model play the opposite side and tear its own analysis apart |
 | **Copy / Export** | The whole analysis to the clipboard, or to a Markdown file |
 
@@ -134,48 +133,29 @@ The state **survives reloads and new tabs** — come back to a post tomorrow and
 
 The real usage looks like this:
 
-1. On the X home feed you spot a post → click its **✦** → it's **queued**, you **keep scrolling**
-2. You open a detail page, read a comment → click that comment's **✦** → queued too
-3. The backend works through them one at a time. **Each completion bumps a small badge counter** in the corner — no popups, no focus stealing
-4. Click the badge → open the **knowledge base** → see everything analyzed today
+1. Spot an unfamiliar post → click its **✦** → analysis starts immediately, keep browsing
+2. When the icon becomes ◔ / ⟳, click it again → the panel opens and locates that entry with live output
+3. When it becomes ✓, click it → the panel opens and locates that entry, with the analysis text and comments inside
 
 The mechanics:
 
 - **The snapshot is taken at queue time.** Text, comments, context, image URLs. Scroll away, close the tab, it doesn't matter — the analysis runs on the snapshot.
 - **The queue is serial.** One request at a time, so it never competes with your browsing.
-- **A failure only marks that entry** — it doesn't block the rest. Failed entries can be retried from the knowledge base.
-- Clicking the badge clears the counter (= you've seen them all).
+- **A failure only marks that entry** — it doesn't block the rest. Failed entries offer a retry when opened.
 
-There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0611`) so you can tell at a glance which build is installed.
+There's also a permanent **version badge** in the bottom-left corner (`AI分析 v2026.12.0639`) so you can tell at a glance which build is installed.
 
 ---
 
-## Knowledge base: grouped by day, digested, exportable
+## Directory
 
-Open it with the **Knowledge base** button.
+The left column lists analyzed entries by day. Each day is a collapsible block; expand it to see that day's entries with source, author, time, status and the full analysis, marked read/unread. Click one to show its analysis on the right.
 
-### Grouped by day
-
-One collapsible block per day, each holding every entry analyzed that day: source, author, time, status (queued / analyzing / done / failed), and the full analysis.
-
-A header shows the totals: **deposited / queued / analyzing / failed / days**.
-
-### Digest
-
-Hit **Digest today** (or *Digest this day*) and the script condenses every completed entry of that day into a reading list:
-
-| Section | What it holds |
-|---|---|
-| **Checklist** | One line per entry: who said it · what it's about · the link |
-| **Claims worth checking** | Every specific claim that came back `No evidence on this page` / `Contradicts this page` / `Cannot tell`, each with exactly what evidence is missing |
-| **Contradictions** | Where entries genuinely conflict (different-but-both-valid opinions don't count) |
-| **Knowledge gaps** | Which topics you only skimmed rather than actually understood |
-
-This is a **review list for you** — not an article written on your behalf.
+**Export** (top-right of the panel) exports only the **current analysis**: a Markdown file with platform, URL, account, time and the full result. What you do with it afterwards is yours.
 
 ### What this script does not do
 
-**Does**: queue in background (snapshot → queue → analyse) · a quiet badge when something finishes · group by day · digest the day · export.
+**Does**: one-click analysis (snapshot → concurrent analysis) · status icon changes · a by-day directory · export of the current result.
 
 **Does not** (deliberately out of scope):
 - turn a day's reading into "your own take"
@@ -183,15 +163,13 @@ This is a **review list for you** — not an article written on your behalf.
 - produce drafts, outlines, or topic suggestions
 - express an opinion on your behalf
 
-The digest is only **putting the day's material side by side**, plus **exporting it as one Markdown file**. What you do with it after that is yours.
+---
 
-### Export
+## Follow-up comments
 
-| Button | What you get |
-|---|---|
-| Export today (Markdown) | One day in full: the digest (four sections) + every entry's analysis with its fact-check table |
-| Export all | All days merged into one Markdown file |
-| JSON (in code) | The complete entry store plus digests, for further processing |
+The result area has two parts: the analysis text on top, and comments below. Your follow-up is answered by the model with the original captured material, the existing analysis and the conversation so far — it does not rerun the full analysis. Comments belong to that entry and survive closing the panel.
+
+An entry is analyzed only once: opening a queued, running or done item only shows its existing result.
 
 ---
 
@@ -207,7 +185,7 @@ Open `tampermonkey/ai-post-analyst.user.js`; Tampermonkey pops up an install pag
 
 **Updating later**: open the same file again → the *Update userscript* page appears → click **Update** (the button at the bottom of the page, not the small "Install" icon in the top right).
 
-To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0611`. Reload to see it.
+To confirm which build is installed, look at the version badge in the **bottom-left of the page**: `AI分析 v2026.12.0639`. Reload to see it.
 
 ### 3. Make sure your local magpie is running
 
@@ -246,7 +224,7 @@ https://www.xiaohongshu.com
 
 ### 6. Open a post page
 
-The script shows a floating ✦ in the bottom right. Click it.
+Every post/comment has a purple ✦ at its top right. Click it to analyze that one.
 
 ---
 
@@ -314,7 +292,7 @@ Placeholders available in the user prompt:
 | **Images** | on, max 4 | Image analysis via the model's multimodal input |
 | **Max comments** | 80 | Threads get long fast |
 | **Auto-scroll for comments** | 3 | Required on Xiaohongshu (lazy-loaded); set to 0 on X |
-| **Background notification** | on | Badge counter only, never a popup |
+| **Status icon** | on | The ✦ icon changes state, never a popup |
 
 ---
 
@@ -333,7 +311,7 @@ Lower `reasoning effort` first, or raise `maxTokens`. `high` effort is the usual
 Your site isn't allowlisted in magpie, or you're on `https` while the gateway is on `http` — the script tries `GM_xmlhttpRequest` first and falls back to `fetch`, but the allowlist entry is still required.
 
 **Does it work in a private window / incognito?**
-Tampermonkey needs to be allowed in incognito, and the local gateway is reachable — but `GM_setValue` may not persist. Use a normal window for the knowledge base.
+Tampermonkey needs to be allowed in incognito, and the local gateway is reachable — but `GM_setValue` may not persist. Use a normal window for persistent analysis state.
 
 **Can I use a different model?**
 Yes — set the model name in Settings. Any OpenAI-compatible route your magpie exposes works. The default is `group/vigorously-ai`.
@@ -353,7 +331,7 @@ Capture    → XAdapter / XhsAdapter / GenericAdapter, plus Capture
 Images     → fetch post media into data URLs for the model
 Gateway    → magpie client, SSE incremental parsing, two request channels
 Prompt     → PromptBuilder assembles the multimodal message
-UI         → floating ball, panel, marks, knowledge base, digests, export
+UI         → post icons, panel, marks, export of current result
 ```
 
 ### Two request channels
@@ -378,7 +356,7 @@ The gateway streams. The parser tracks how much of the buffer has already been c
 
 ### Idempotency
 
-Re-injecting the script (debugging, or a duplicate load) tears down the previous instance's UI first, so you don't get a stack of floating balls.
+Re-injecting the script (debugging, or a duplicate load) tears down the previous instance's UI first, so you don't get a stack of panels or marks.
 
 ### Self-healing ✦ buttons
 

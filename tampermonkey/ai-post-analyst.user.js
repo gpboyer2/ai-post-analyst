@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0633
+// @version      2026.12.0639
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -33,8 +33,7 @@
  *   1. 点一下就分析  点一条帖子或一条评论 → 抓快照 → 开始分析（可并发多条）
  *   2. 小通知     分析完成/失败，右下角一个安静的角标
  *   3. 按天分组   每一天一块，条目按天归类
- *   4. 汇总       把当天的条目汇成一份清单（清单 / 需留意的说法 / 矛盾 / 缺口）
- *   5. 导出       当天 Markdown、全部 Markdown、JSON
+ *   4. 导出       当前分析结果 Markdown
  *
  * 关于「后台」：
  *   用户逛着帖、到处看，不可能一直开着弹窗。所以分析必须能在
@@ -48,8 +47,7 @@
  *   · 不生成草稿、提纲、选题建议
  *   · 不代用户表达观点
  *
- * 汇总只是「把当天的东西摆在一起看」和「导出成一份 Markdown」，
- * 到此为止。写不写、发不发，是用户自己的事。
+ * 导出只是把分析结果存成一份 Markdown，写不写、发不发，是用户自己的事。
  * ────────────────────────────────────────────────────────────────
 
  * ---------------------------------------------------------------------------
@@ -101,7 +99,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0633',
+    VERSION: '2026.12.0639',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -269,8 +267,6 @@
 
     // ---- 行为开关 ----
     AUTO_FETCH_COMMENTS: true,  // 抓取时自动下滚加载评论
-    KEEP_HISTORY: true,         // 本地保存历史分析
-    HISTORY_MAX: 30,
 
     // ---- UI 自愈 ----
     // 站点会整块重渲染，✦ 按钮要定期重新挂上（毫秒）
@@ -278,7 +274,6 @@
   };
 
   const UI_STYLE_ID = 'apa-style';
-  const FLOAT_ID = 'apa-float';
   const PANEL_ID = 'apa-panel-root';
 
   // ==================================================================
@@ -691,7 +686,7 @@
         // 原因：GM_setValue 存对象时，不同 Tampermonkey 版本/不同类型
         // （数组 vs 对象 vs 嵌套）序列化行为不一致，取回来时
         // Array.isArray 可能为 false，于是 Vault.day() 返回 []，
-        // 表现就是「界面上有条目、汇总却说没有」。
+        // 表现就是「界面上有条目、目录却说没有」。
         // 统一存 JSON 字符串就没有这个坑。
         const raw = (typeof value === 'object' && value !== null)
           ? JSON.stringify(value)
@@ -721,7 +716,7 @@
   };
 
   // ==================================================================
-  // 2.5 知识库层（Vault）
+  // 2.5 存储层（Vault）
   // ------------------------------------------------------------------
   // 这是「知识生产线」的底座：把分析过的条目按天存起来，
   // 一条一仓（一天一个 key），避免单个 key 无限膨胀。
@@ -1002,7 +997,6 @@
       maxComments: CONFIG.MAX_COMMENTS,
       autoScroll: CONFIG.AUTO_SCROLL_COMMENTS,
       notifyEnabled: true,
-      rowTop: 0,
       activePreset: 'builtin-factcheck',
       concurrency: CONFIG.MAX_CONCURRENT
     },
@@ -1019,7 +1013,6 @@
         maxComments: Store.get('maxComments', d.maxComments),
         autoScroll: Store.get('autoScroll', d.autoScroll),
         notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false,
-        rowTop: Number(Store.get('rowTop', d.rowTop)) || 0,
         activePreset: Store.get('activePreset', d.activePreset) || d.activePreset,
         concurrency: Number(Store.get('concurrency', d.concurrency)) || d.concurrency
       };
@@ -2539,7 +2532,7 @@
    * 帖子分析状态。
    *
    * 为什么要单独一张表：
-   *   - 知识库里的条目 id 是时间戳，跟帖子本身对不上；
+   *   - 目录里的条目 id 是时间戳，跟帖子本身对不上；
    *   - 刷新页面后要还能记得「这条我分析过了」；
    *   - 按钮的图标要能一眼反映状态（未分析/排队中/分析中/已分析/失败）。
    *
@@ -2563,7 +2556,7 @@
     },
 
     /**
-     * 设状态。done 时把 entryId 记上，点了能跳回知识库。
+     * 设状态。done 时把 entryId 记上，点了能跳回那条分析。
      *
      * 并发安全：几个分析同时完成时，读-改-写会互相覆盖
      * （后写的把先写的状态抹掉，那条帖子的图标就永远停在旧状态）。
@@ -2909,7 +2902,7 @@
       Worker.pump();
     },
 
-    /** 清掉已完成的队列记录（条目本身留在知识库里） */
+    /** 清掉已完成的队列记录（条目本身留在目录里） */
     clearFinished() {
       const q = Vault.queue().filter(e => e.status === 'queued' || e.status === 'running');
       Vault.setQueue(q);
@@ -3229,180 +3222,46 @@
         { role: 'user', content: '这是刚才的分析内容：\n\n' + analysisText },
         { role: 'user', content: settings.verify }
       ];
-    }
-  };
-
-  // ==================================================================
-  // 4.5 汇总层：把一天看的东西汇成一份清单
-  // ------------------------------------------------------------------
-  // 范围：**只做汇总，不做「化为己有」，更不替用户写稿子。**
-  //
-  // 输入：某一天攒下的 N 条已完成分析（含各自的事实核查表与评论区洞察）
-  // 输出四小节，全部是「把当天的东西摆在一起看」：
-  //   checklist  清单：每条一行（谁说的 · 讲了什么 · 链接）
-  //   claims     需要留意的说法：判定为「页内无证据 / 矛盾 / 无法判断」的具体说法
-  //   conflicts  互相矛盾的地方：不同条目之间真的冲突的那些
-  //   gaps       我的知识缺口：哪些话题只是刷到、没真正懂
-  //
-  // 明确不做的事：不生成可发布的帖子、不写草稿、不给提纲、不代用户表达观点。
-  // 那是另一件事，不在这个脚本的范围里。
-  // ==================================================================
-  const Digest = {
-    KEY: 'digests',
-
-    /** 取某天的汇总（没有就 null） */
-    get(day) {
-      const raw = Store.get(Digest.KEY, {});
-      const map = (raw && typeof raw === 'object') ? raw : {};
-      return map[day || Vault.todayKey()] || null;
-    },
-
-    /** 存某天的汇总 */
-    set(day, value) {
-      const raw = Store.get(Digest.KEY, {});
-      const map = (raw && typeof raw === 'object') ? raw : {};
-      map[day || Vault.todayKey()] = value;
-      Store.set(Digest.KEY, map);
-      return value;
     },
 
     /**
-     * 汇总某一天。
-     *
-     * 这里只做一件事：把当天这些条目**汇总成一份可读的清单** ——
-     * 每条一行（来源、作者、标题、事实核查里判定为「页内无证据 / 矛盾 / 无法判断」的点），
-     * 再附一个「今天这些内容里，哪些说法互相冲突」的列表。
-     *
-     * 目的是让你一眼看完今天读过什么、哪些说法没被证实。
-     * 不让 AI 代你写帖子 —— 那是另一回事。
+     * 组装「用户评论 / 追问」的 messages：
+     * 原始抓取内容 + 已生成的分析 + 之前的追问 + 用户这次的问题。
+     * 不重跑完整分析，只回答这一条追问。
      */
-    async build(day) {
-      const d = day || Vault.todayKey();
-      const list = Vault.day(d).filter(e => e.status === 'done' && e.analysis);
-      if (!list.length) {
-        throw new Error(d + ' 没有已完成分析的条目');
-      }
-      const settings = Settings.load();
-
-      const material = list.map((e, i) => {
-        const lines = [];
-        lines.push('=== 条目 ' + (i + 1) + ' ===');
-        lines.push('作者：@' + (e.author || '未知') + (e.kind === 'comment' ? '（评论，附了所属帖子的上下文）' : ''));
-        if (e.snapshot && e.snapshot.url) {
-          lines.push('地址：' + e.snapshot.url);
-        }
-        lines.push('标题：' + (e.title || ''));
-        lines.push('分析：');
-        lines.push(Text.cut(e.analysis || '', 1500));
+    buildFollowup(snapshot, analysis, thread, question) {
+      const data = snapshot || {};
+      const lines = [];
+      lines.push('## 原始抓取内容');
+      lines.push(this.postBlock(data));
+      lines.push('');
+      lines.push(this.commentBlock(data.comments || [], data.isConversation !== false));
+      lines.push('');
+      lines.push('## 已经生成的分析');
+      lines.push(String(analysis || ''));
+      lines.push('');
+      if (thread && thread.length) {
+        lines.push('## 之前的追问与回复');
+        thread.forEach(t => {
+          lines.push((t.role === 'user' ? '用户：' : '分析师：') + String(t.text || ''));
+        });
         lines.push('');
-        return lines.join('\n');
-      }).join('\n');
-
-      const prompt = [
-        '下面是 ' + d + ' 我读过的 ' + list.length + ' 条内容及其分析结果。',
-        '请帮我做一份**当天的阅读清单汇总**，不要写成文章，也不要替我写观点。',
-        '',
-        '## 材料',
-        material,
-        '',
-        '## 输出',
-        '',
-        '### 清单',
-        '每条一行：序号 · @作者 · 一句话说明这条在讲什么 · 它的链接。',
-        '',
-        '### 需要留意的说法',
-        '把所有判定为「页内无证据」「与页内信息矛盾」「无法判断」的**具体说法**挑出来列出来。',
-        '每条写：谁说的 · 说了什么 · 缺什么证据。没有就说「没有」。',
-        '',
-        '### 互相矛盾的地方',
-        '不同条目之间，哪些说法互相冲突、哪些指向不同结论。逐条列。',
-        '注意：只有真的冲突才算，观点不同但都对的不算。没有就说「没有发现明显冲突」。',
-        '',
-        '### 我的知识缺口',
-        '这一天读的内容里，哪些话题我明显只是刷到、没真正理解（用了哪些没解释的名词、哪些结论缺前提）。',
-        '只列你从材料里看出来的，不要凭空猜。'
-      ].join('\n');
-
-      const messages = [
-        { role: 'system', content: settings.systemPrompt },
-        { role: 'user', content: prompt }
+      }
+      lines.push('## 用户这次的追问');
+      lines.push(String(question || ''));
+      lines.push('');
+      lines.push('请基于以上原始内容和已生成的分析回答这一条追问；不要重新写完整分析，'
+        + '不要把页内没有证据的说法当成事实；材料不足就明说。');
+      return [
+        {
+          role: 'system',
+          content: '你是帖子分析师，正在回答用户看完分析后的追问。'
+            + '回答要简短、直接、有依据；只使用给定材料，不编造页外信息。'
+        },
+        { role: 'user', content: lines.join('\n') }
       ];
-
-      const text = await new Promise((resolve, reject) => {
-        Gateway.stream(
-          messages,
-          () => {},
-          full => resolve(full),
-          err => reject(err)
-        );
-      });
-
-      const result = {
-        day: d,
-        createdAt: Date.now(),
-        entryCount: list.length,
-        text: text,
-        checklist: extractSection(text, '清单'),
-        claims: extractSection(text, '需要留意的说法'),
-        conflicts: extractSection(text, '互相矛盾的地方'),
-        gaps: extractSection(text, '我的知识缺口'),
-        sources: list.map(e => ({
-          id: e.id, author: e.author, url: e.snapshot && e.snapshot.url, title: e.title, kind: e.kind
-        }))
-      };
-      Digest.set(d, result);
-      Notifier.onDigest(d);
-      return result;
     }
   };
-
-  /**
-   * 从 Markdown 里抽出某个小节的内容。
-   *
-   * 模型输出的小节标题写法不统一（### 清单 / ## 一、清单 / ### 1. 清单 /
-   * #### 清单：），所以这里不按字面匹配，而是：
-   *   1. 找到标题行里含有目标关键词的那一行
-   *   2. 取它到下一个同级或更高级标题之间的内容
-   * 关键词匹配放宽（去掉编号、标点、空白后再比）。
-   */
-  function extractSection(text, title) {
-    const s = String(text || '');
-    if (!s) {
-      return '';
-    }
-    const lines = s.split('\n');
-    const norm = t => String(t).replace(/[\s\u3000]/g, '').replace(/^[#\s]+/, '')
-      .replace(/^[一二三四五六七八九十\d]+[、.．)）]*/, '').replace(/[:：]$/, '');
-    const want = norm(title);
-
-    let start = -1;
-    let level = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const m = line.match(/^(#{1,6})\s*(.*)$/);
-      if (!m) {
-        continue;
-      }
-      const head = norm(m[2]);
-      if (head === want || (head && want && (head.indexOf(want) !== -1 || want.indexOf(head) !== -1))) {
-        start = i + 1;
-        level = m[1].length;
-        break;
-      }
-    }
-    if (start === -1) {
-      return '';
-    }
-    let end = lines.length;
-    for (let i = start; i < lines.length; i++) {
-      const m = lines[i].match(/^(#{1,6})\s+/);
-      if (m && m[1].length <= level) {
-        end = i;
-        break;
-      }
-    }
-    return lines.slice(start, end).join('\n').trim();
-  }
 
   // ==================================================================
   // 5. 网关层：调本机 magpie
@@ -3753,7 +3612,7 @@
   // 4.6 导出层
   // ------------------------------------------------------------------
   // 攒下来的东西最终要能拿走。两种格式：
-  //   md   人能读的（默认按天分节，含每条分析 + 当日汇总四小节）
+  //   md   人能读的（默认按天分节，含每条分析）
   //   json 机器能读的（完整条目库，方便自己再加工）
   // ==================================================================
   const Exporter = {
@@ -3761,31 +3620,11 @@
     dayMarkdown(day) {
       const d = day || Vault.todayKey();
       const list = Vault.day(d);
-      const digest = Digest.get(d);
       const out = [];
       out.push('# ' + d + ' 的阅读与思考');
       out.push('');
       out.push('共 ' + list.length + ' 条。');
       out.push('');
-
-      if (digest) {
-        out.push('## 当天汇总');
-        out.push('');
-        out.push('### 清单');
-        out.push(digest.checklist || '');
-        out.push('');
-        out.push('### 需要留意的说法');
-        out.push(digest.claims || '');
-        out.push('');
-        out.push('### 互相矛盾的地方');
-        out.push(digest.conflicts || '');
-        out.push('');
-        out.push('### 我的知识缺口');
-        out.push(digest.gaps || '');
-        out.push('');
-        out.push('---');
-        out.push('');
-      }
 
       out.push('## 逐条分析');
       out.push('');
@@ -3817,12 +3656,10 @@
       days.forEach(d => {
         map[d] = Vault.day(d);
       });
-      const digests = Store.get(Digest.KEY, {}) || {};
       return JSON.stringify({
         exportedAt: new Date().toISOString(),
         version: CONFIG.VERSION,
-        days: map,
-        digests: digests
+        days: map
       }, null, 2);
     },
 
@@ -3855,10 +3692,9 @@
   //   - 不弹窗、不抢焦点、不挡视线
   //   - 只在角标上累加一个数字
   //   - 点开角标才看到明细
-  // 汇总完成时才给一次更明显的提示（那是有价值的动作）。
+  // 分析完成时才给一次更明显的提示（那是有价值的动作）。
   // ==================================================================
   const Notifier = {
-    BELL_ID: 'apa-bell',
     unseen: 0,
     log: [],
 
@@ -3886,28 +3722,8 @@
       }
     },
 
-    /** 汇总完成（更有价值，给更明显的提示） */
-    onDigest(day) {
-      Notifier.push('digest', day, '今日汇总已生成：' + day);
-    },
-
     render() {
-      let bell = document.getElementById(Notifier.BELL_ID);
-      if (!bell) {
-        bell = DOM.create('div', { id: Notifier.BELL_ID, className: 'apa-bell' });
-        bell.innerHTML = '<span class="apa-bell-dot"></span><span class="apa-bell-num">0</span>';
-        DOM.mount(bell);
-        DOM.on(bell, 'click', () => {
-          Notifier.unseen = 0;
-          Notifier.render();
-          UI.openPanel('vault');
-        });
-      }
-      const num = bell.querySelector('.apa-bell-num');
-      if (num) {
-        num.textContent = String(Notifier.unseen);
-      }
-      bell.style.display = Notifier.unseen > 0 ? 'flex' : 'none';
+      /* 页面右侧不再显示角标；状态变化由 ✦ 图标和面板体现 */
     },
 
     /** 通知列表（面板里显示） */
@@ -3936,7 +3752,7 @@
      *   --warn      强调色（黄）
      *   --ok / --err
      * --------------------------------------------------------------- */
-    #${PANEL_ID},#${FLOAT_ID},.apa-bell,.apa-toast,.apa-mark,#apa-version{
+    #${PANEL_ID},.apa-toast,.apa-mark,#apa-version{
       --bg:#ffffff; --bg-soft:#f4f5f7; --bg-deep:#eceef1;
       --fg:#0f1419; --fg-dim:#536471; --fg-mute:#8b98a5;
       --line:#d7dce1; --line-soft:#e6e9ec;
@@ -3948,7 +3764,7 @@
       --glass-line:rgba(15,20,25,.10);
     }
     @media (prefers-color-scheme: dark){
-      #${PANEL_ID},#${FLOAT_ID},.apa-bell,.apa-toast,.apa-mark,#apa-version{
+      #${PANEL_ID},.apa-toast,.apa-mark,#apa-version{
         --bg:#16181c; --bg-soft:#1c1f23; --bg-deep:#111316;
         --fg:#e7e9ea; --fg-dim:#a8b3bc; --fg-mute:#71767b;
         --line:#2f3336; --line-soft:#22262b;
@@ -3993,12 +3809,14 @@
     #${PANEL_ID} .apa-toc-item{display:flex;align-items:flex-start;gap:6px;padding:5px 7px;border-radius:6px;
       cursor:pointer;font-size:12px;line-height:1.45;color:var(--fg-dim)}
     #${PANEL_ID} .apa-toc-item:hover{background:var(--bg-soft);color:var(--fg)}
+    #${PANEL_ID} .apa-toc-item:hover .apa-toc-meta{color:var(--fg-dim)}
     #${PANEL_ID} .apa-toc-item.on{background:var(--brand-soft);color:var(--fg)}
     #${PANEL_ID} .apa-toc-item.read{color:var(--fg-mute)}
     #${PANEL_ID} .apa-toc-item .apa-dot{flex:none;width:7px;height:7px;border-radius:50%;
       margin-top:5px;background:var(--warn)}
     #${PANEL_ID} .apa-toc-item.read .apa-dot{background:transparent;border:1.5px solid var(--fg-mute)}
-    #${PANEL_ID} .apa-toc-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+    #${PANEL_ID} .apa-toc-main{flex:1;min-width:0}
+    #${PANEL_ID} .apa-toc-text{overflow:hidden;text-overflow:ellipsis;
       display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
     #${PANEL_ID} .apa-toc-meta{font-size:10.5px;color:var(--fg-mute);margin-top:2px;
       display:flex;gap:6px;align-items:center}
@@ -4057,22 +3875,12 @@
     #${PANEL_ID} .apa-out::-webkit-scrollbar,#${PANEL_ID} .apa-left-body::-webkit-scrollbar{
       width:10px;height:10px}
 
-    #${FLOAT_ID}{position:fixed;right:18px;bottom:96px;z-index:2147483000;display:flex;flex-direction:column;gap:8px;
-      user-select:none;-webkit-user-select:none}
-    #${FLOAT_ID} .apa-btn{width:46px;height:46px;border-radius:50%;background:var(--glass);
-      color:var(--fg);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;
-      font-size:21px;line-height:1;cursor:pointer;box-shadow:0 6px 20px rgba(15,20,25,.18);
-      transition:transform .15s ease,box-shadow .15s ease,background .15s ease,color .15s ease}
-    #${FLOAT_ID} .apa-btn:hover{transform:scale(1.08);box-shadow:0 8px 26px rgba(15,20,25,.24)}
-    #${FLOAT_ID} .apa-btn.apa-main{color:var(--brand);border-color:var(--brand)}
-    #${FLOAT_ID} .apa-btn.apa-main:hover{box-shadow:0 8px 26px var(--brand-soft)}
-    #${FLOAT_ID} .apa-btn.apa-main.busy{color:var(--warn);border-color:var(--warn)}
-    #${FLOAT_ID} .apa-btn.apa-main.on{background:var(--brand);color:#fff;border-color:var(--brand)}
     /* 每条帖子/评论旁边的 ✦ 按钮 */
-    /* ✦ 与 X 原生的「收藏 / 下载」图标排成一行：
-       X 那两个用 right:86px / right:118px，间距 32px，
-       所以我们排到收藏右边 = right:54px，top 与它们一致。 */
-    .apa-mark{position:absolute;top:6px;right:54px;z-index:5;width:26px;height:26px;
+    /* ✦ 与 X 原生的「收藏 / 下载」以及 GROK 排成一行，四个图标间距都相等（6px）。
+       X 原生收藏/下载用 right:86 / 118，GROK 固定在最右（right:0，前面还有「更多」）。
+       所以把三个图标整体左移 17px：下载 135、收藏 103、✦ 71，
+       这样 ✦ 右边到 GROK 左边也留出 6px，不再挤在一起。 */
+    .apa-mark{position:absolute;top:6px;right:71px;z-index:5;width:26px;height:26px;
       border-radius:50%;border:1px solid var(--glass-line);background:var(--glass);color:var(--brand);font-size:14px;
       line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;
       transition:opacity .15s ease,transform .12s ease,background .15s ease,color .15s ease}
@@ -4095,50 +3903,6 @@
     .apa-host{position:relative}
     /* 评论里的 ✦：贴在评论块自己的右上角，不参与主帖那一排的偏移 */
     .apa-host:not(.apa-host-post) > .apa-mark{right:6px;top:2px;width:22px;height:22px;font-size:12px}
-
-    /* 后台完成通知的角标（安静，不弹窗） */
-    .apa-bell{position:fixed;right:18px;bottom:152px;z-index:2147483001;display:none;align-items:center;
-      gap:5px;padding:5px 11px;border-radius:999px;background:var(--glass);border:1px solid var(--warn);
-      color:var(--warn);font-size:12px;cursor:pointer;box-shadow:0 4px 14px rgba(15,20,25,.16)}
-    .apa-bell:hover{background:var(--warn-soft)}
-    .apa-bell-dot{width:7px;height:7px;border-radius:50%;background:var(--warn);display:block}
-
-    /* 知识库面板 */
-    #${PANEL_ID} .apa-vault-head{display:flex;align-items:center;justify-content:space-between;
-      gap:14px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:12px}
-    #${PANEL_ID} .apa-vault-stats{display:flex;gap:16px;flex-wrap:wrap}
-    #${PANEL_ID} .apa-vault-stats>div{display:flex;flex-direction:column;align-items:center;min-width:52px}
-    #${PANEL_ID} .apa-vault-stats b{font-size:19px;color:var(--brand);line-height:1.2}
-    #${PANEL_ID} .apa-vault-stats span{font-size:11px;color:var(--fg-mute);margin-top:2px}
-    #${PANEL_ID} .apa-vault-actions{display:flex;gap:6px;flex-wrap:wrap}
-    #${PANEL_ID} .apa-vault-day{border:1px solid var(--line);border-radius:10px;margin-bottom:10px;
-      background:var(--bg-deep);overflow:hidden}
-    #${PANEL_ID} .apa-vault-day>summary{cursor:pointer;padding:10px 13px;font-size:13px;color:var(--warn);
-      background:var(--bg-soft);list-style:none;user-select:none}
-    #${PANEL_ID} .apa-vault-day>summary::-webkit-details-marker{display:none}
-    #${PANEL_ID} .apa-vault-day>summary:before{content:"▸ ";color:var(--brand)}
-    #${PANEL_ID} .apa-vault-day[open]>summary:before{content:"▾ "}
-    #${PANEL_ID} .apa-vault-digest{padding:11px 13px;border-bottom:1px solid var(--line-soft)}
-    #${PANEL_ID} .apa-vault-sub{font-size:12px;color:var(--brand);margin:10px 0 5px;font-weight:600}
-    #${PANEL_ID} .apa-vault-sub:first-child{margin-top:0}
-    #${PANEL_ID} .apa-vault-items{padding:4px 13px 12px}
-    #${PANEL_ID} .apa-vault-item{border-left:2px solid var(--line);padding:9px 0 9px 11px;margin-top:9px}
-    #${PANEL_ID} .apa-vault-item-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px}
-    #${PANEL_ID} .apa-badge{padding:1px 7px;border-radius:999px;font-size:10.5px;border:1px solid var(--line);
-      color:var(--fg-dim)}
-    #${PANEL_ID} .apa-badge-done{color:var(--ok);border-color:var(--ok)}
-    #${PANEL_ID} .apa-badge-running{color:var(--warn);border-color:var(--warn)}
-    #${PANEL_ID} .apa-badge-failed{color:var(--err);border-color:var(--err)}
-    #${PANEL_ID} .apa-vault-kind{color:var(--brand)}
-    #${PANEL_ID} .apa-vault-author{color:var(--fg-dim)}
-    #${PANEL_ID} .apa-vault-time{color:var(--fg-mute);margin-left:auto}
-    #${PANEL_ID} .apa-vault-item-title{font-size:13px;margin-top:5px;line-height:1.5}
-    #${PANEL_ID} .apa-vault-err{color:var(--err);font-size:12px;margin-top:5px}
-    #${PANEL_ID} .apa-vault-item-analysis{margin-top:7px;font-size:12.5px;color:var(--fg-dim)}
-    #${PANEL_ID} .apa-vault-item-analysis h1,#${PANEL_ID} .apa-vault-item-analysis h2,
-    #${PANEL_ID} .apa-vault-item-analysis h3{font-size:13px;margin:.7em 0 .3em}
-    #${PANEL_ID} .apa-vault-item-analysis table{font-size:11.5px}
-    #${PANEL_ID} .apa-vault-item-analysis th,#${PANEL_ID} .apa-vault-item-analysis td{padding:4px 6px}
 
     .apa-toast{position:fixed;left:50%;bottom:40px;transform:translateX(-50%);z-index:2147483600;
       background:var(--glass);color:var(--fg);border:1px solid var(--glass-line);
@@ -4175,7 +3939,28 @@
     /* 抓取预览：收在右栏顶部的一条窄条里，要看才展开 */
     #${PANEL_ID} .apa-preview{display:none;flex:none;max-height:46%;overflow-y:auto;
       border-bottom:1px solid var(--line);padding:12px 18px;background:var(--bg-soft)}
-    #${PANEL_ID} .apa-out{flex:1;overflow-y:auto;padding:18px 22px;line-height:1.75}
+    #${PANEL_ID} .apa-out{flex:1;min-height:0;overflow-y:auto;padding:18px 22px;line-height:1.75}
+    /* 分析结果=正文 + 评论，两块竖向排列；评论只属于当前这条分析 */
+    #${PANEL_ID} .apa-followup{flex:none;display:flex;flex-direction:column;max-height:38%;
+      border-top:1px solid var(--line);background:var(--bg-soft)}
+    #${PANEL_ID} .apa-followup-head{display:flex;align-items:center;gap:10px;padding:8px 16px 4px;
+      font-size:12px;color:var(--brand);font-weight:600}
+    #${PANEL_ID} .apa-followup-sub{font-size:11px;color:var(--fg-mute);font-weight:400}
+    #${PANEL_ID} .apa-followup-list{flex:1;min-height:50px;overflow-y:auto;padding:8px 16px}
+    #${PANEL_ID} .apa-fu-item{display:flex;gap:8px;margin-bottom:8px}
+    #${PANEL_ID} .apa-fu-item.user{justify-content:flex-end}
+    #${PANEL_ID} .apa-fu-bubble{max-width:82%;padding:7px 11px;border-radius:10px;
+      font-size:12.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+    #${PANEL_ID} .apa-fu-item.user .apa-fu-bubble{background:var(--brand-soft);color:var(--fg)}
+    #${PANEL_ID} .apa-fu-item.assistant .apa-fu-bubble{background:var(--bg);border:1px solid var(--line);
+      color:var(--fg-dim)}
+    #${PANEL_ID} .apa-followup-input{display:flex;gap:8px;align-items:flex-end;
+      padding:8px 16px 10px;border-top:1px solid var(--line)}
+    #${PANEL_ID} .apa-followup-input textarea{flex:1;resize:none;background:var(--bg);border:1px solid var(--line);
+      border-radius:8px;color:var(--fg);font:12.5px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+      padding:7px 10px;outline:none}
+    #${PANEL_ID} .apa-followup-input textarea:focus{border-color:var(--brand)}
+    #${PANEL_ID} .apa-followup-input button{flex:none}
     #${PANEL_ID} .apa-out h1,#${PANEL_ID} .apa-out h2,#${PANEL_ID} .apa-out h3,#${PANEL_ID} .apa-out h4{
       color:var(--brand);margin:1.4em 0 .6em;line-height:1.4}
     #${PANEL_ID} .apa-out h1{font-size:20px}#${PANEL_ID} .apa-out h2{font-size:17px}
@@ -4214,7 +3999,8 @@
       margin-bottom:12px;font-size:12.5px;line-height:1.7}
     #${PANEL_ID} .apa-meta b{color:var(--warn);font-weight:600}
     #${PANEL_ID} .apa-meta .k{color:var(--fg-mute)}
-    #${PANEL_ID} .apa-status{font-size:12px;color:var(--fg-mute);margin-top:8px}
+    #${PANEL_ID} .apa-status{font-size:12px;color:var(--fg-mute);margin-left:auto;white-space:nowrap;
+      align-self:center}
     #${PANEL_ID} .apa-status.err{color:var(--err)}
     #${PANEL_ID} .apa-status.ok{color:var(--ok)}
     #${PANEL_ID} .apa-source{font-size:12.5px;line-height:1.7;color:var(--fg-dim);white-space:pre-wrap;
@@ -4224,6 +4010,15 @@
     #${PANEL_ID} .apa-tab{padding:5px 11px;border-radius:7px;cursor:pointer;color:var(--fg-mute);border:1px solid transparent}
     #${PANEL_ID} .apa-tab.active{color:var(--fg);background:var(--bg-soft);border-color:var(--line)}
     #${PANEL_ID} .apa-scroll{overflow-y:auto}
+    /* 面板内所有可滚区域都吃掉边界回弹，滚轮到头后不把页面带着滚 */
+    #${PANEL_ID} .apa-panel,
+    #${PANEL_ID} .apa-left-body,
+    #${PANEL_ID} .apa-preview,
+    #${PANEL_ID} .apa-out,
+    #${PANEL_ID} .apa-followup-list,
+    #${PANEL_ID} .apa-scroll,
+    #${PANEL_ID} .apa-set-body,
+    #${PANEL_ID} .apa-source{overscroll-behavior:contain}
     #${PANEL_ID} .apa-settings{position:absolute;inset:0;background:var(--bg);display:none;flex-direction:column;z-index:3}
     #${PANEL_ID} .apa-settings.open{display:flex}
     #${PANEL_ID} .apa-set-body{flex:1;overflow-y:auto;padding:16px 20px}
@@ -4238,10 +4033,10 @@
     #${PANEL_ID} .apa-field .hint{font-size:11.5px;color:var(--fg-mute);margin-top:4px}
     #${PANEL_ID} .apa-set-foot{padding:12px 20px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
     #${PANEL_ID} .apa-check{color:var(--ok);font-size:12px;margin-left:8px}
-    #${PANEL_ID} .apa-history-item{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;
+    #${PANEL_ID} .apa-preview-card{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;
       cursor:pointer;font-size:12.5px}
-    #${PANEL_ID} .apa-history-item:hover{background:var(--bg-soft)}
-    #${PANEL_ID} .apa-history-item .t{color:var(--fg-mute);font-size:11.5px;margin-top:3px}
+    #${PANEL_ID} .apa-preview-card:hover{background:var(--bg-soft)}
+    #${PANEL_ID} .apa-preview-card .t{color:var(--fg-mute);font-size:11.5px;margin-top:3px}
   `;
 
   // ==================================================================
@@ -4490,25 +4285,6 @@
       }
       DOM.ensureStyle(UI_STYLE_ID, UI_CSS);
 
-      // 浮动球
-      const float = DOM.create('div', { id: FLOAT_ID });
-      float.innerHTML = [
-        '<button type="button" class="apa-btn apa-main" data-act="quick" title="分析当前这条帖子">✦</button>',
-        '<button type="button" class="apa-btn" data-act="open" title="打开面板 · 目录与结果">☰</button>'
-      ].join('');
-      DOM.mount(float);
-      DOM.on(float.querySelector('[data-act="open"]'), 'click', () => this.open());
-      DOM.on(float.querySelector('[data-act="quick"]'), 'click', () => {
-        // 点 ✦ 就分析当前这条 —— 用户不需要想「丢后台」还是「立即分析」
-        Marks.markActive(null, null);
-        this.open();
-        // 没点具体某条 → 用当前页主帖的标识
-        const rootBtn = document.querySelector('.' + Marks.MARK_CLASS + '[data-apa-for]');
-        const uid = rootBtn ? rootBtn.getAttribute('data-apa-for') : '';
-        this.analyzeThis(null, uid);
-      });
-      this.float = float;
-
       // 面板
       const root = DOM.create('div', { id: PANEL_ID });
       root.innerHTML = [
@@ -4518,7 +4294,6 @@
         '    <div class="apa-title">✦ AI 帖子分析师</div>',
         '    <div class="apa-sub" data-el="sub">等待抓取</div>',
         '    <div class="apa-head-actions">',
-        '      <button type="button" data-act="vault">知识库</button>',
         '      <button type="button" data-act="verify" disabled>对抗式复核</button>',
         '      <button type="button" data-act="copy">复制</button>',
         '      <button type="button" data-act="export">导出</button>',
@@ -4536,14 +4311,22 @@
         '      <div class="apa-tabs">',
         '        <span class="apa-tab active" data-tab="result">分析结果</span>',
         '        <span class="apa-tab" data-tab="source">送入模型的内容</span>',
-        '        <span class="apa-tab" data-tab="history">历史</span>',
-        '        <span class="apa-tab" data-tab="vault">知识库</span>',
         '        <span class="apa-status" data-el="status"></span>',
         '      </div>',
         '      <div class="apa-preview" data-el="previewBox"></div>',
         '      <div class="apa-out apa-scroll" data-el="out">',
         '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它就开始分析。<br>'
           + '你接着逛就行 —— 结果出来会右上角提醒你，想看的时候随时点开。</div>',
+        '      </div>',
+        '      <div class="apa-followup" data-el="followup">',
+        '        <div class="apa-followup-head"><span>评论</span>'
+          + '<span class="apa-followup-sub">追问会带着原文和这份分析一起问模型</span></div>',
+        '        <div class="apa-followup-list apa-scroll" data-el="followupList"></div>',
+        '        <div class="apa-followup-input">',
+        '          <textarea data-el="followupInput" rows="2" '
+          + 'placeholder="对这份分析有疑问？写下来，模型会结合原文回答"></textarea>',
+        '          <button type="button" data-act="followup-send">发送</button>',
+        '        </div>',
         '      </div>',
         '    </div>',
         '  </div>',
@@ -4575,7 +4358,6 @@
         this.openFromToc(item.getAttribute('data-toc-entry'));
       });
 
-      DOM.on(root.querySelector('[data-act="vault"]'), 'click', () => this.openPanel('vault'));
       DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
       DOM.on(root.querySelector('[data-act="copy"]'), 'click', () => {
         if (!this.lastAnalysis) {
@@ -4617,8 +4399,31 @@
         }
       }, true);
 
-      // 面板内滚动不穿透
-      DOM.on(root, 'wheel', e => e.stopPropagation(), { passive: true });
+      // 面板内滚动不穿透到页面：
+      // - 可滚区域本身用 overscroll-behavior:contain 吃掉边界回弹；
+      // - 这里兜底：只有面板内找到还能继续滚的容器时才放行原生滚动，
+      //   否则（头部/留白/已到边界）取消 wheel，页面不许跟着滚。
+      DOM.on(root, 'wheel', e => {
+        const dy = e.deltaY || e.deltaX;
+        if (!dy) {
+          return;
+        }
+        let el = e.target && e.target.nodeType === 1 ? e.target : null;
+        while (el && el !== root) {
+          const st = getComputedStyle(el);
+          const oy = st.overflowY;
+          if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+            const canScroll = dy > 0
+              ? el.scrollTop + el.clientHeight < el.scrollHeight - 1
+              : el.scrollTop > 1;
+            if (canScroll) {
+              return;
+            }
+          }
+          el = el.parentElement;
+        }
+        e.preventDefault();
+      }, { passive: false });
 
       DOM.on(root.querySelector('.apa-tabs'), 'click', e => {
         const tab = DOM.closest(e.target, '[data-tab]');
@@ -4626,6 +4431,14 @@
           return;
         }
         this.switchTab(tab.getAttribute('data-tab'));
+      });
+
+      DOM.on(root.querySelector('[data-act="followup-send"]'), 'click', () => this.sendFollowup());
+      DOM.on(root.querySelector('[data-el="followupInput"]'), 'keydown', e => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          this.sendFollowup();
+        }
       });
     },
 
@@ -4635,14 +4448,17 @@
       root.querySelectorAll('.apa-tab').forEach(t => {
         t.classList.toggle('active', t.getAttribute('data-tab') === tab);
       });
+      const followup = this.el('followup');
+      if (followup) {
+        followup.style.display = tab === 'result' ? 'flex' : 'none';
+      }
       if (tab === 'source') {
         this.renderSource();
-      } else if (tab === 'history') {
-        this.renderHistory();
-      } else if (tab === 'vault') {
-        this.renderVault();
       } else {
         this.renderResult();
+        if (this.currentEntryId) {
+          this.renderFollowup(this.currentEntryId);
+        }
       }
     },
 
@@ -4656,7 +4472,7 @@
       if (this.root) {
         this.root.style.display = 'none';
         // 取消实时订阅 —— 面板关了就不该再往里写。
-        // 分析本身在后台继续跑完，结果照样会存进知识库。
+        // 分析本身在后台继续跑完，结果照样会存进目录。
         if (typeof this._unwatch === 'function') {
           try { this._unwatch(); } catch (e) { /* 忽略 */ }
           this._unwatch = null;
@@ -4733,14 +4549,16 @@
           lines.push('<div class="apa-toc-item' + (isRead ? ' read' : '')
             + (this.currentEntryId === e.id ? ' on' : '') + '" data-toc-entry="' + e.id + '">');
           lines.push('<span class="apa-dot"></span>');
+          lines.push('<div class="apa-toc-main">');
           lines.push('<div class="apa-toc-text">' + Text.escape(e.title || '(无标题)') + '</div>');
-          lines.push('</div>');
-          lines.push('<div class="apa-toc-meta" style="margin:-4px 0 2px 20px">');
+          lines.push('<div class="apa-toc-meta">');
           lines.push('<span>@' + Text.escape(e.author || '未知') + '</span>');
           lines.push('<span>' + (e.kind === 'comment' ? '评论' : '帖子') + '</span>');
           if (stateLabel) {
             lines.push('<span class="apa-toc-badge state-' + e.status + '">' + stateLabel + '</span>');
           }
+          lines.push('</div>');
+          lines.push('</div>');
           lines.push('</div>');
         });
         lines.push('</div>');
@@ -4838,7 +4656,7 @@
       if ((data.comments || []).length) {
         lines.push('<div style="margin-top:14px;font-size:12px;color:#f5c518">评论区（前 5 条）</div>');
         data.comments.slice(0, 5).forEach(c => {
-          lines.push('<div class="apa-history-item" style="cursor:default;margin-top:6px">'
+          lines.push('<div class="apa-preview-card" style="cursor:default;margin-top:6px">'
             + '<div>' + Text.escape(Text.cut(c.text, 120)) + '</div>'
             + '<div class="t">' + Text.escape(c.author || '匿名') + (c.likes ? ' · 赞 ' + Text.escape(c.likes) : '') + '</div>'
             + '</div>');
@@ -4847,196 +4665,27 @@
       box.innerHTML = lines.join('');
     },
 
-    /**
-     * 知识库面板：按天分组、队列状态、每日汇总。
-     * 这一页就是「知识生产线」的操作台。
-     */
-    renderVault() {
-      const box = this.el('out');
-      if (!box) {
+    /** 点开（目录条目或 ✦）即置已读，并立刻刷新左侧目录的未读标记 */
+    markReadNow(entryId, hit) {
+      if (!hit || hit.read) {
         return;
       }
-      const days = Vault.days();
-      const stats = Vault.queueStats();
-      const total = Vault.totalCount();
-      const lines = [];
-
-      lines.push('<div class="apa-vault-head">');
-      lines.push('<div class="apa-vault-stats">');
-      lines.push('<div><b>' + total + '</b><span>已沉淀</span></div>');
-      lines.push('<div><b>' + stats.queued + '</b><span>准备中</span></div>');
-      lines.push('<div><b>' + stats.running + '</b><span>分析中</span></div>');
-      lines.push('<div><b>' + stats.failed + '</b><span>失败</span></div>');
-      lines.push('<div><b>' + days.length + '</b><span>天数</span></div>');
-      lines.push('</div>');
-      lines.push('<div class="apa-vault-actions">');
-      lines.push('<button type="button" data-act="digest">汇总今日</button>');
-      lines.push('<button type="button" data-act="selfcheck">自检</button>');
-      lines.push('<button type="button" data-act="export-day">导出今日 Markdown</button>');
-      lines.push('<button type="button" data-act="export-all">导出全部</button>');
-      lines.push('</div>');
-      lines.push('</div>');
-
-      if (!days.length) {
-        lines.push('<div class="apa-empty">知识库还是空的。<br>'
-          + '逛到有意思的帖子，点它旁边的 ✦ 就会开始分析 —— 你接着逛，'
-          + '结果出来会提醒你，这里按天列出你读过的每一条。</div>');
-        box.innerHTML = lines.join('');
-        this.bindVaultActions();
-        return;
-      }
-
-      days.forEach(day => {
-        const list = Vault.day(day);
-        const digest = Digest.get(day);
-        const doneCount = list.filter(e => e.status === 'done').length;
-        lines.push('<details class="apa-vault-day"' + (day === days[0] ? ' open' : '') + '>');
-        lines.push('<summary>' + day + ' · ' + list.length + ' 条（已完成 ' + doneCount + '）'
-          + (digest ? ' · 已汇总' : '') + '</summary>');
-
-        // 当天汇总（清单 + 需留意说法 + 矛盾 + 缺口）
-        if (digest) {
-          lines.push('<div class="apa-vault-digest">');
-          lines.push('<div class="apa-vault-sub">清单</div>');
-          lines.push('<div class="apa-source">' + Text.escape(digest.checklist || '') + '</div>');
-          lines.push('<div class="apa-vault-sub">需要留意的说法</div>');
-          lines.push('<div class="apa-source">' + Text.escape(digest.claims || '') + '</div>');
-          lines.push('<div class="apa-vault-sub">互相矛盾的地方</div>');
-          lines.push('<div class="apa-source">' + Text.escape(digest.conflicts || '') + '</div>');
-          lines.push('<div class="apa-vault-sub">我的知识缺口</div>');
-          lines.push('<div class="apa-source">' + Text.escape(digest.gaps || '') + '</div>');
-          lines.push('<div style="display:flex;gap:6px;margin-top:8px">');
-          lines.push('<button type="button" data-act="copy-digest" data-day="' + day + '">复制汇总</button>');
-          lines.push('<button type="button" data-act="show-raw" data-day="' + day + '">看原文</button>');
-          lines.push('<button type="button" data-act="rebuild-digest" data-day="' + day + '">重新汇总</button>');
-          lines.push('</div>');
-          lines.push('</div>');
-        } else {
-          lines.push('<div class="apa-vault-digest"><button type="button" data-act="digest" data-day="' + day + '">'
-            + '汇总这一天</button></div>');
-        }
-
-        // 条目列表
-        lines.push('<div class="apa-vault-items">');
-        list.forEach(e => {
-          const badge = { queued: '准备中', running: '分析中', done: '已完成', failed: '失败' }[e.status] || e.status;
-          lines.push('<div class="apa-vault-item" data-entry="' + e.id + '">');
-          lines.push('<div class="apa-vault-item-head">');
-          lines.push('<span class="apa-badge apa-badge-' + e.status + '">' + badge + '</span>');
-          lines.push('<span class="apa-vault-kind">' + (e.kind === 'comment' ? '评论' : '帖子') + '</span>');
-          lines.push('<span class="apa-vault-author">@' + Text.escape(e.author || '未知') + '</span>');
-          lines.push('<span class="apa-vault-time">' + DateUtil.format(e.createdAt) + '</span>');
-          lines.push('</div>');
-          lines.push('<div class="apa-vault-item-title">' + Text.escape(e.title || '') + '</div>');
-          if (e.status === 'failed' && e.error) {
-            lines.push('<div class="apa-vault-err">' + Text.escape(e.error) + '</div>');
-            lines.push('<button type="button" data-act="retry" data-entry="' + e.id + '">重试</button>');
-          }
-          if (e.analysis) {
-            lines.push('<div class="apa-vault-item-analysis">' + Markdown.render(e.analysis) + '</div>');
-          }
-          lines.push('</div>');
-        });
-        lines.push('</div>');
-        lines.push('</details>');
-      });
-
-      box.innerHTML = lines.join('');
-      this.bindVaultActions();
-    },
-
-    /** 知识库面板上的按钮 */
-    bindVaultActions() {
-      const box = this.el('out');
-      if (!box) {
-        return;
-      }
-      DOM.on(box, 'click', e => {
-        const btn = DOM.closest(e.target, '[data-act]');
-        if (!btn) {
-          return;
-        }
-        const act = btn.getAttribute('data-act');
-        const day = btn.getAttribute('data-day') || Vault.todayKey();
-        const entryId = btn.getAttribute('data-entry');
-
-        if (act === 'selfcheck') {
-          this.selfCheck(day);
-        } else if (act === 'digest') {
-          this.buildDigest(day);
-        } else if (act === 'rebuild-digest') {
-          this.buildDigest(day);
-        } else if (act === 'export-day') {
-          Exporter.exportDay(day);
-          this.toast('已导出 ' + day);
-        } else if (act === 'export-all') {
-          Exporter.exportAll();
-          this.toast('已导出全部');
-        } else if (act === 'show-raw') {
-          const digest = Digest.get(day);
-          if (digest) {
-            const box = this.el('out');
-            const raw = box.querySelector('.apa-vault-raw');
-            if (raw) {
-              raw.style.display = raw.style.display === 'block' ? 'none' : 'block';
-            } else {
-              const div = DOM.create('div', { className: 'apa-vault-raw apa-source' });
-              div.textContent = digest.text || '(空)';
-              div.style.cssText = 'margin-top:8px;white-space:pre-wrap;font-size:12px;line-height:1.6';
-              const holder = box.querySelector('.apa-vault-digest');
-              if (holder) {
-                holder.appendChild(div);
-              }
-            }
-          }
-        } else if (act === 'copy-digest') {
-          const digest = Digest.get(day);
-          if (digest && digest.text) {
-            navigator.clipboard.writeText(digest.text).then(
-              () => this.toast('汇总已复制'),
-              () => this.toast('复制失败')
-            );
-          }
-        } else if (act === 'retry') {
-          Worker.retry(entryId);
-          this.toast('已重新排队');
-          setTimeout(() => this.renderVault(), 600);
+      hit.read = true;
+      hit.readAt = Date.now();
+      Vault.setRead(entryId, true).then(() => {
+        if (this.root && this.root.style.display !== 'none') {
+          this.renderToc();
         }
       });
     },
 
-    /**
-     * 自检：把 Vault 的真实状态摊开显示。
-     * 用来定位「界面有、汇总说没有」这类存储层的问题。
-     */
-    selfCheck(day) {
-      const d = day || Vault.todayKey();
-      const raw = Store.get(Vault.DAY_KEY + d, 'NOT_FOUND');
-      const list = Vault.day(d);
-      const q = Vault.queue();
-      const lines = [];
-      lines.push('<div class="apa-vault-digest">');
-      lines.push('<div class="apa-vault-sub">自检 · ' + d + '</div>');
-      lines.push('<div class="apa-source">');
-      lines.push('Store 里这天的键：' + Vault.DAY_KEY + d + '\n');
-      lines.push('取到的类型：' + (Array.isArray(raw) ? '数组[' + raw.length + ']' : typeof raw) + '\n');
-      lines.push('Vault.day 返回：' + list.length + ' 条\n');
-      lines.push('其中 done：' + list.filter(e => e.status === 'done').length
-        + '，done 且有 analysis：' + list.filter(e => e.status === 'done' && e.analysis).length + '\n');
-      lines.push('队列：' + q.length + ' 条（' + q.map(e => e.status).join(', ') + '）\n');
-      lines.push('今天键：' + Vault.todayKey() + '，days：' + Vault.days().join(', ') + '\n');
-      lines.push('存储可用：GM=' + Store.available() + '\n');
-      list.slice(0, 5).forEach(e => {
-        lines.push('- ' + e.id + ' status=' + e.status + ' analysis=' + (e.analysis ? e.analysis.length : 0) + ' 字');
-      });
-      lines.push('</div>');
-      lines.push('</div>');
-      const box = this.el('out');
-      if (box) {
-        const days = Vault.days();
-        const head = box.querySelector('.apa-vault-head');
-        head.insertAdjacentHTML('afterend', lines.join(''));
+    /** 打开面板后，把左侧目录滚到并高亮对应的条目 */
+    locateTocEntry(entryId) {
+      const item = this.root && this.root.querySelector('[data-toc-entry="' + entryId + '"]');
+      if (!item) {
+        return;
       }
+      item.scrollIntoView({ block: 'nearest' });
     },
 
     /**
@@ -5049,12 +4698,13 @@
         return;
       }
       this.currentEntryId = entryId;
-      // 置为已读
-      if (!hit.read) {
-        Vault.setRead(entryId, true);
-      }
       this.build();
       this.root.style.display = 'flex';
+      this.markReadNow(entryId, hit);
+      this.renderToc();
+      this.locateTocEntry(entryId);
+      this.switchTab('result');
+      this.renderFollowup(entryId);
 
       const out = this.el('out');
       const status = this.el('status');
@@ -5064,7 +4714,7 @@
 
       if (hit.status === 'done' && hit.analysis) {
         this.switchTab('result');
-        out.innerHTML = this.renderStream(hit.analysis, '');
+        out.innerHTML = this.renderStream(hit.analysis, '', false);
         this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
       } else if (hit.status === 'failed') {
         this.switchTab('result');
@@ -5103,33 +4753,6 @@
       this.renderToc();
     },
 
-    /** 生成某天的汇总 */
-    async buildDigest(day) {
-      if (this.digestBusy) {
-        return;
-      }
-      this.digestBusy = true;
-      const out = this.el('out');
-      const prev = out ? out.innerHTML : '';
-      if (out) {
-        out.innerHTML = '<div class="apa-empty">正在汇总 ' + day + ' 的 ' + Vault.countOf(day) + ' 条内容…<br>'
-          + '<span style="font-size:12px">条目多时可能要等一会儿</span></div>';
-      }
-      try {
-        const digest = await Digest.build(day);
-        this.toast('汇总完成');
-      } catch (error) {
-        Logger.error(error);
-        this.toast('汇总失败：' + error.message);
-        if (out) {
-          out.innerHTML = prev;
-        }
-      } finally {
-        this.digestBusy = false;
-        this.switchTab('vault');
-      }
-    },
-
     /** 打开面板并切到某个标签 */
     openPanel(tab) {
       this.build();
@@ -5151,6 +4774,15 @@
      * 抓取很快，并发提交没有风险。
      */
     async analyzeThis(focusEl, unitId) {
+      // 一条只分析一次：排队中 / 分析中 / 已完成都只打开结果，
+      // 不再抓快照、不再入队。失败的才允许重新来。
+      if (unitId) {
+        const st = Status.get(unitId);
+        if (st && st.entryId && st.state !== 'failed') {
+          this.watchAnalysis(st.entryId);
+          return;
+        }
+      }
       this.setStatus('正在抓取快照…');
       try {
         const data = await Capture.run(focusEl, unitId);
@@ -5182,9 +4814,14 @@
         this.toast('找不到那条记录');
         return;
       }
+      this.currentEntryId = entryId;
       this.build();
       this.root.style.display = 'flex';
+      this.markReadNow(entryId, hit);
+      this.renderToc();
+      this.locateTocEntry(entryId);
       this.switchTab('result');
+      this.renderFollowup(entryId);
 
       const out = this.el('out');
       const status = this.el('status');
@@ -5194,7 +4831,7 @@
 
       // 已完成：直接显示结果
       if (hit.status === 'done' && hit.analysis) {
-        out.innerHTML = this.renderStream(hit.analysis, '');
+        out.innerHTML = this.renderStream(hit.analysis, '', false);
         this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
         return;
       }
@@ -5234,59 +4871,21 @@
     },
 
     /**
-     * 把知识库里某一条分析结果调出来看。
-     * 点「已分析」的按钮时用 —— 不重新分析，直接看之前那份。
+     * 固定帖子右上角那一排图标（下载 / 收藏 / ✦ / GROK）的位置。
+     * X 原生把它们放在 top:6px；这里写死为与作者昵称同一水平线，
+     * 水平方向让三个图标与 GROK 的间距都等于 6px。
      */
-    showEntry(entryId) {
-      const hit = Vault.find(entryId);
-      if (!hit) {
-        this.toast('找不到那条记录');
-        return;
-      }
-      this.build();
-      this.root.style.display = 'flex';
-      this.switchTab('vault');
-      // 展开那一天，并高亮那条
-      setTimeout(() => {
-        const item = this.root.querySelector('.apa-vault-item[data-entry="' + entryId + '"]');
-        if (!item) {
-          return;
-        }
-        // 它所在的那一天必须展开，否则点在折叠块里看不见
-        const day = item.closest('.apa-vault-day');
-        if (day) {
-          day.open = true;
-        }
-        item.style.outline = '2px solid var(--brand)';
-        item.style.borderRadius = '8px';
-        item.scrollIntoView({ block: 'center' });
-        setTimeout(() => {
-          item.style.outline = '';
-        }, 4000);
-      }, 150);
-      this.toast('已分析 · ' + Text.cut(hit.title || '', 24));
-    },
-
-    /**
-     * 调整帖子右上角那一排图标（收藏 / 下载 / ✦）的垂直位置。
-     *
-     * X 原生把它们放在 top:6px。整体加一个偏移，
-     * 三个图标永远同一行 —— 偏移量写在一条专属规则里，JS 改数字就行。
-     */
-    applyRowTop(shift) {
-      const v = Number(shift) || 0;
-      // BASE = -3：X 昵称文字的中心在 y=10，按钮高 26，所以 top = 10 - 13 = -3
-      // 这样「收藏 / 下载 / ✦」这一排就跟昵称同一水平线。
+    applyIconRow() {
       let style = document.getElementById('apa-row-style');
       if (!style) {
         style = DOM.create('style', { id: 'apa-row-style' });
         DOM.mount(style);
       }
-      const top = -3 + v;
+      const top = -3;
       style.textContent =
-        'article > button.xb-star,article > button.xmd-dl,'
-        + 'article > div > button.xb-star,article > div > button.xmd-dl{top:' + top + 'px!important}\n'
-        + '.apa-mark{top:' + top + 'px!important}';
+        'article > button.xb-star,article > div > button.xb-star{top:' + top + 'px!important;right:103px!important}\n'
+        + 'article > button.xmd-dl,article > div > button.xmd-dl{top:' + top + 'px!important;right:135px!important}\n'
+        + '.apa-host-post > .apa-mark{top:' + top + 'px!important;right:71px!important}';
     },
 
     renderResult() {
@@ -5301,6 +4900,126 @@
       box.innerHTML = this.renderStream(this.lastAnalysis, this.lastReasoning, false);
     },
 
+    /** 渲染这条分析下的评论（用户追问 + 模型回复） */
+    renderFollowup(entryId) {
+      const box = this.el('followupList');
+      if (!box) {
+        return;
+      }
+      const hit = entryId ? Vault.find(entryId) : null;
+      const thread = hit && Array.isArray(hit.thread) ? hit.thread : [];
+      if (!hit) {
+        box.innerHTML = '<div class="apa-empty" style="padding:12px">分析完成后就能在这里评论追问。</div>';
+        return;
+      }
+      if (!thread.length) {
+        box.innerHTML = '<div class="apa-empty" style="padding:12px">还没有评论。对这份分析有疑问，就在下面问。</div>';
+        return;
+      }
+      box.innerHTML = thread.map(t => {
+        const cls = t.role === 'user' ? 'user' : 'assistant';
+        const text = Text.escape(String(t.text || '')).replace(/\n/g, '<br>');
+        return '<div class="apa-fu-item ' + cls + '"><div class="apa-fu-bubble">' + text + '</div></div>';
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    },
+
+    /** 用户评论后，带原文 + 原分析追问模型，流式回复 */
+    sendFollowup() {
+      const entryId = this.currentEntryId;
+      const input = this.el('followupInput');
+      const btn = this.root && this.root.querySelector('[data-act="followup-send"]');
+      if (!entryId || !input || this.followupBusy) {
+        return;
+      }
+      const question = String(input.value || '').trim();
+      if (!question) {
+        return;
+      }
+      const hit = Vault.find(entryId);
+      if (!hit) {
+        this.toast('找不到那条分析');
+        return;
+      }
+
+      const thread = Array.isArray(hit.thread) ? hit.thread.slice() : [];
+      thread.push({ role: 'user', text: question, at: Date.now() });
+      Vault.update(entryId, { thread: thread });
+      input.value = '';
+      this.renderFollowup(entryId);
+      this.setStatus('正在回复评论…');
+
+      this.followupBusy = true;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '回复中…';
+      }
+      const finish = () => {
+        this.followupBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '发送';
+        }
+      };
+      const list = this.el('followupList');
+      let bubble = null;
+      const ensureBubble = () => {
+        if (bubble) {
+          return bubble;
+        }
+        const row = DOM.create('div', { className: 'apa-fu-item assistant' });
+        const inner = DOM.create('div', { className: 'apa-fu-bubble' });
+        row.appendChild(inner);
+        list.appendChild(row);
+        bubble = inner;
+        return bubble;
+      };
+
+      try {
+        const messages = PromptBuilder.buildFollowup(
+          hit.snapshot, hit.analysis, thread.slice(0, -1), question
+        );
+        let settled = false;
+        Gateway.stream(
+          messages,
+          (delta, full) => {
+            const el = ensureBubble();
+            el.textContent = String(full || '');
+            list.scrollTop = list.scrollHeight;
+          },
+          full => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            const next = thread.concat([{ role: 'assistant', text: String(full || ''), at: Date.now() }]);
+            Vault.update(entryId, { thread: next });
+            this.renderFollowup(entryId);
+            this.setStatus('已回复评论', 'ok');
+            finish();
+          },
+          err => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            const why = Gateway.explain(err);
+            const next = thread.concat([{ role: 'assistant', text: '回复失败：' + why, at: Date.now() }]);
+            Vault.update(entryId, { thread: next });
+            this.renderFollowup(entryId);
+            this.toast('回复失败：' + why);
+            this.setStatus('回复失败', 'err');
+            finish();
+          }
+        );
+      } catch (error) {
+        Logger.error(error);
+        this.toast('回复失败：' + error.message);
+        this.setStatus('回复失败', 'err');
+        finish();
+      }
+    },
+
     renderSource() {
       const box = this.el('out');
       if (!box) {
@@ -5313,37 +5032,6 @@
       const msgs = PromptBuilder.build(this.lastData);
       const text = msgs.map(m => '[' + (m.role === 'system' ? '系统提示词' : '用户提示词') + ']\n' + m.content).join('\n\n' + '-'.repeat(40) + '\n\n');
       box.innerHTML = '<div class="apa-source">' + Text.escape(text) + '</div>';
-    },
-
-    renderHistory() {
-      const box = this.el('out');
-      if (!box) {
-        return;
-      }
-      const raw = Store.get('history', []);
-      const list = Array.isArray(raw) ? raw : [];
-      if (!list.length) {
-        box.innerHTML = '<div class="apa-empty">还没有历史分析</div>';
-        return;
-      }
-      box.innerHTML = list.map((h, i) => {
-        return '<div class="apa-history-item" data-h="' + i + '">'
-          + '<div>' + Text.escape(Text.cut(h.title || h.url, 120)) + '</div>'
-          + '<div class="t">' + Text.escape(h.time || '') + ' · ' + Text.escape(h.model || '') + '</div>'
-          + '</div>';
-      }).join('');
-      DOM.on(box, 'click', e => {
-        const item = DOM.closest(e.target, '[data-h]');
-        if (!item) {
-          return;
-        }
-        const h = list[Number(item.getAttribute('data-h'))];
-        if (h) {
-          this.lastAnalysis = h.analysis || '';
-          this.switchTab('result');
-          this.toast('已载入历史分析');
-        }
-      });
     },
 
     // ---- 设置 ----
@@ -5387,11 +5075,6 @@
         '</div>',
         '<div class="apa-set-sec" data-sec-body="ui">',
         '    <div class="hint">太小会导致「想了半天没正文」，建议不低于 16000</div></div>',
-        '  <div class="apa-field"><label>图标行垂直偏移</label>',
-        '    <input type="range" data-set="rowTop" min="-16" max="40" step="1">',
-        '    <div class="hint">把帖子右上角那一排图标（收藏 / 下载 / ✦）整体上下挪。'
-        + '0 = 与作者昵称同一水平线，往上为负、往下为正。三个图标永远同一行。'
-        + '当前：<span class="apa-rowtop-val">' + (s.rowTop > 0 ? '+' : '') + (s.rowTop || 0) + ' px</span></div></div>',
         '  <div class="apa-field"><label>同时分析几条</label>',
         '    <input type="number" data-set="concurrency" min="1" max="8" value="' + Text.escape(s.concurrency) + '">',
         '    <div class="hint">逛着帖可能一口气点三四条，这里决定同时跑几个（1-8）。</div></div>',
@@ -5433,6 +5116,7 @@
         '<div class="apa-set-foot">',
         '  <button type="button" data-act="set-test">测试网关</button>',
         '  <button type="button" data-act="set-reset">恢复默认提示词</button>',
+        '  <button type="button" data-act="set-cancel">取消</button>',
         '  <button type="button" data-act="set-save" class="primary">保存</button>',
         '</div>'
       ].join('');
@@ -5446,20 +5130,6 @@
       if (notifySel) {
         notifySel.value = s.notifyEnabled ? '1' : '0';
       }
-      const rowTopEl = box.querySelector('[data-set="rowTop"]');
-      if (rowTopEl) {
-        rowTopEl.value = String(s.rowTop || 0);
-        // 拖动时立刻生效，所见即所得
-        DOM.on(rowTopEl, 'input', () => {
-          const v = Number(rowTopEl.value) || 0;
-          UI.applyRowTop(v);
-          const out = rowTopEl.parentElement.querySelector('.apa-rowtop-val');
-          if (out) {
-            out.textContent = (v > 0 ? '+' : '') + v + ' px';
-          }
-        });
-      }
-
       // ---- 设置分节切换 ----
       DOM.on(box.querySelector('.apa-set-nav'), 'click', e => {
         const tab = DOM.closest(e.target, '[data-sec]');
@@ -5571,10 +5241,12 @@
         this.buildSettings();
       });
 
-      DOM.on(box.querySelector('[data-act="set-close"]'), 'click', () => box.classList.remove('open'));
+      const closeSettings = () => box.classList.remove('open');
+      DOM.on(box.querySelector('[data-act="set-close"]'), 'click', closeSettings);
+      DOM.on(box.querySelector('[data-act="set-cancel"]'), 'click', closeSettings);
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
         const patch = {};
-        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'rowTop', 'concurrency'];
+        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'concurrency'];
         box.querySelectorAll('[data-set]').forEach(el => {
           const k = el.getAttribute('data-set');
           if (k === 'activePreset' || k === 'presetName') {
@@ -5583,9 +5255,6 @@
           patch[k] = NUMERIC.indexOf(k) !== -1 ? Number(el.value) : el.value;
         });
         Settings.save(patch);
-        if (patch.rowTop !== undefined) {
-          UI.applyRowTop(patch.rowTop);
-        }
         // 提示词写回当前预设 —— 切走再切回来还在
         const cur = Presets.current();
         if (cur) {
@@ -5651,26 +5320,6 @@
       if (box) {
         box.classList.add('open');
       }
-    },
-
-    // ---- 历史 ----
-    saveHistory(data, analysis) {
-      if (!CONFIG.KEEP_HISTORY) {
-        return;
-      }
-      const raw = Store.get('history', []);
-      const list = Array.isArray(raw) ? raw : [];
-      list.unshift({
-        url: data.url,
-        title: (data.post && data.post.title) || Text.cut((data.post && data.post.text) || data.url, 60),
-        time: DateUtil.format(Date.now()),
-        model: Settings.load().model,
-        analysis: analysis
-      });
-      while (list.length > CONFIG.HISTORY_MAX) {
-        list.pop();
-      }
-      Store.set('history', list);
     },
 
     exportResult() {
@@ -5742,7 +5391,6 @@
         // 把它接在原稿后面，不要用 before 覆盖掉。
         this.lastAnalysis = before + '\n\n---\n\n## 对抗式复核\n\n' + this.lastAnalysis;
         out.innerHTML = Markdown.render(this.lastAnalysis);
-        this.saveHistory(this.lastData || {}, this.lastAnalysis);
       } catch (error) {
         const why = Gateway.explain(error);
         this.setStatus('复核出错：' + why, 'err');
@@ -5877,17 +5525,14 @@
     UI.build(true);
     registerMenu();
     Marks.start();
-    // 应用上次的图标行偏移
-    UI.applyRowTop(Settings.load().rowTop || 0);
+    // 固定帖子右上角图标行的位置
+    UI.applyIconRow();
     // 后台任务完成时的安静通知
     Worker.notify = (kind, entryId) => {
       Notifier.onWorker(kind, entryId);
       // 面板开着就刷新目录（多了条目 / 状态变了 / 未读数变了）
       if (UI.root && UI.root.style.display !== 'none') {
         UI.renderToc();
-        if (UI.tab === 'vault') {
-          UI.renderVault();
-        }
       }
     };
     Logger.log('已启动 · 平台', PLATFORM);
@@ -5921,7 +5566,6 @@
       Presets: Presets,
       Vault: Vault,
       Worker: Worker,
-      Digest: Digest,
       Notifier: Notifier,
       Exporter: Exporter
     };
@@ -5931,10 +5575,6 @@
   function destroyUI() {
     try {
       Marks.stop();
-      const f = document.getElementById(FLOAT_ID);
-      if (f) {
-        f.remove();
-      }
       const p = document.getElementById(PAN_ID);
       if (p) {
         p.remove();
