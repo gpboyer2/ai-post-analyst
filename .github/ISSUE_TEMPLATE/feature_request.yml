@@ -1,0 +1,26 @@
+name: 功能建议
+description: 想让脚本多做什么
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的实际场景
+      description: 描述你想做的事，而不是抽象的功能名
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你设想怎么做
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 这个功能不需要把数据发到 127.0.0.1 以外的地方

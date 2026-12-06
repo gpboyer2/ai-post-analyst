@@ -328,6 +328,16 @@ A conversation page (`/status/<id>`) and a timeline page are treated differently
 
 `tests/` holds a fixture page that replays captured capture-results, so the whole pipeline can be exercised without installing the script into a live site. See [tests/README.md](tests/README.md).
 
+## Contributing
+
+**The most valuable feedback is "the ✦ button doesn't appear on this site"** — that means
+the DOM and the adapter don't line up, and a fix helps everyone. Please include the site URL,
+browser version, script version (the badge in the bottom-left), and a screenshot. A picture
+beats a paragraph.
+
+For code changes, new sites, or new actions, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are released under MIT.
+
 ## License
 
 MIT

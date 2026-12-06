@@ -1,0 +1,70 @@
+name: 站点适配 / 功能异常
+description: 某个站点抓不到、按钮不出现、或功能报错
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。**最有价值的是「某站点的 ✦ 按钮不出现」** ——
+        这类问题我能直接照着修，对所有人都有用。
+
+  - type: input
+    id: url
+    attributes:
+      label: 站点 URL
+      description: 出现问题的页面链接（X 请贴 /status/<id> 那种完整链接）
+      placeholder: https://x.com/xxx/status/1234567890
+    validations:
+      required: true
+
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器与版本
+      placeholder: Chrome 123 / Firefox 130 / Safari 18
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 脚本版本
+      description: 页面左下角角标上的 AI分析 v...
+      placeholder: AI分析 v2026.12.0611
+    validations:
+      required: true
+
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: 现象
+      options:
+        - ✦ 按钮不出现
+        - 按钮出现但抓不到内容
+        - 抓到的内容不对（正文/评论/作者/时间/互动数不对）
+        - 分析报错或内容被截断
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: detail
+    attributes:
+      label: 详细描述
+      description: 怎么复现、期望是什么、实际是什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 截图（可选）
+      description: 截图比文字描述快得多
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我没有在这个问题里粘贴 cookie、token 或其他凭据
