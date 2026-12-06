@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0643
+// @version      2026.12.0645
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -100,7 +100,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0643',
+    VERSION: '2026.12.0645',
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -723,6 +723,146 @@
   };
 
   // ==================================================================
+  // 1.5 工具模块（Utils）
+  // ------------------------------------------------------------------
+  // 散落在各处的通用能力集中到这里，避免同一个模式写两遍：
+  //   - deepClone：快照深拷贝（以前 6 处 JSON.parse(JSON.stringify(x))）
+  //   - toArray  ：NodeList / 集合统一转数组
+  //   - textOf   ：取节点纯文本的简写
+  //   - KeyValue ：带命名空间的键值仓储（Settings/Presets/Status 共用同一套读改写）
+  // ==================================================================
+  const Utils = {
+    /**
+     * 深拷贝。
+     *
+     * 入队时要存快照，必须与原对象完全断开 ——
+     * 页面继续滚动、用户继续操作，都不能改到已经存下的那份。
+     */
+    deepClone(value) {
+      if (value === undefined || value === null) {
+        return value === undefined ? undefined : null;
+      }
+      return JSON.parse(JSON.stringify(value));
+    },
+
+    /** NodeList / HTMLCollection / 集合 → 真数组 */
+    toArray(list) {
+      return Array.prototype.slice.call(list || []);
+    },
+
+    /** 取节点的纯文本（去空白） */
+    textOf(el) {
+      return el ? String(el.textContent || '').trim() : '';
+    },
+
+    /** 去重（保持顺序） */
+    unique(list) {
+      const out = [];
+      (list || []).forEach(item => {
+        if (out.indexOf(item) === -1) {
+          out.push(item);
+        }
+      });
+      return out;
+    },
+
+    /** 延时（毫秒） */
+    delay(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    },
+
+    /**
+     * 串行化器：把一串「读-改-写」排成一条链，一次只做一个。
+     *
+     * 为什么需要：用户一口气点好几条，几个写操作几乎同时发生，
+     * 各自「读旧值 → 改 → 写回」，后写的会把先写的抹掉。
+     * 排成一条链就没这个问题了。
+     *
+     * ⚠️ 同一件事只能有一条链在跑，不要在 run 内部再调 run（自死锁）。
+     */
+    Serializer: {
+      create() {
+        let chain = Promise.resolve();
+        return {
+          run(fn) {
+            const next = chain.then(fn, fn);
+            chain = next.then(() => {}, () => {});
+            return next;
+          }
+        };
+      }
+    },
+
+    /**
+     * 带命名空间的键值仓储。
+     *
+     * 多个模块（设置、预设、状态表）都是「一个 key 存一份 JSON」，
+     * 差别只是 key 前缀与默认值。统一成这一个类：
+     *   - read()  取值并保证类型（对象/数组兜底）
+     *   - write() 存值
+     *   - update() 读-改-写（**串行化**，并发下不会互相覆盖）
+     */
+    KeyValue: {
+      /**
+       * @param {string} prefix 键前缀（不同模块各占一段，避免撞键）
+       * @param {object} defaults 默认值
+       * @param {object} options  { serializer: 串行器实例（与别的模块共用同一条链） }
+       */
+      create(prefix, defaults, options) {
+        const opts = options || {};
+        const key = k => prefix + k;
+        const read = (k, fallback) => {
+          const raw = Store.get(key(k), undefined);
+          if (raw === undefined) {
+            const def = defaults ? defaults[k] : undefined;
+            return def === undefined ? fallback : def;
+          }
+          return raw;
+        };
+        const readObject = (k, fallback) => {
+          const raw = Store.get(key(k), undefined);
+          if (raw === undefined || raw === null) {
+            return fallback;
+          }
+          if (typeof raw === 'object') {
+            return raw;
+          }
+          return fallback;
+        };
+        const readArray = (k, fallback) => {
+          const raw = Store.get(key(k), undefined);
+          return Array.isArray(raw) ? raw : (fallback || []);
+        };
+        const write = (k, value) => Store.set(key(k), value);
+        const remove = k => Store.del(key(k));
+        const serializer = opts.serializer || Utils.Serializer.create();
+        return {
+          prefix: prefix,
+          key: key,
+          serializer: serializer,
+          read: read,
+          readObject: readObject,
+          readArray: readArray,
+          write: write,
+          remove: remove,
+          /**
+           * 读-改-写。
+           *
+           * 整个过程在串行器里跑：并发调用会排队，
+           * 不会互相覆盖（后写的把先写的抹掉）。
+           */
+          update: (k, mutate) => serializer.run(() => {
+            const current = readObject(k, {});
+            const result = mutate(current);
+            write(k, result === undefined ? current : result);
+            return result === undefined ? current : result;
+          })
+        };
+      }
+    }
+  };
+
+  // ==================================================================
   // 2.5 存储层（Vault）
   // ------------------------------------------------------------------
   // 这是「知识生产线」的底座：把分析过的条目按天存起来，
@@ -780,19 +920,27 @@
      * 其他的既不在队列里、也不在库里，等于凭空消失。
      */
     /**
-     * 写操作的串行队列。
+     * 写操作的串行器。
      *
      * 用户可能一口气点好几条，几个写操作几乎同时发生。
      * 「读-改-写」在并发下会互相覆盖（后写的把先写的抹掉）。
      * 把所有写排成一条链，一次只做一步，就没这个问题了。
+     *
+     * Status 表也共用这一条链 —— 库、队列、状态表是同一份状态的
+     * 不同侧面，必须一起串行，否则会互相踩。
      */
-    _writeChain: Promise.resolve(),
+    _serializer: null,
+
+    serializer() {
+      if (!Vault._serializer) {
+        Vault._serializer = Utils.Serializer.create();
+      }
+      return Vault._serializer;
+    },
 
     /** 把一个写操作排进队列 */
     _serial(fn) {
-      const next = Vault._writeChain.then(fn, fn);
-      Vault._writeChain = next.then(() => {}, () => {});
-      return next;
+      return Vault.serializer().run(fn);
     },
 
     put(entry) {
@@ -1007,26 +1155,41 @@
       activePreset: 'builtin-factcheck',
       concurrency: CONFIG.MAX_CONCURRENT
     },
+    // 数值型设置：读出来要转成数字，否则字符串会进 prompt 与计算
+    NUMERIC: ['maxTokens', 'maxComments', 'autoScroll', 'concurrency'],
+
+    /** 键值仓储（与 Presets / Status 同一套读写） */
+    _kv: null,
+
+    kv() {
+      if (!Settings._kv) {
+        // 前缀留空：设置项历史上就是直接用裸 key 存的，
+        // 换前缀会导致旧设置全部读不到。
+        Settings._kv = Utils.KeyValue.create('', Settings.DEFAULTS);
+      }
+      return Settings._kv;
+    },
+
     load() {
       const d = Settings.DEFAULTS;
-      const s = {
-        gatewayBase: Store.get('gatewayBase', d.gatewayBase),
-        gatewayKey: Store.get('gatewayKey', d.gatewayKey),
-        model: Store.get('model', d.model),
-        maxTokens: Number(Store.get('maxTokens', d.maxTokens)) || d.maxTokens,
-        reasoningEffort: Store.get('reasoningEffort', d.reasoningEffort),
-        systemPrompt: Store.get('systemPrompt', d.systemPrompt),
-        userPrompt: Store.get('userPrompt', d.userPrompt),
-        maxComments: Store.get('maxComments', d.maxComments),
-        autoScroll: Store.get('autoScroll', d.autoScroll),
-        notifyEnabled: Store.get('notifyEnabled', d.notifyEnabled) !== false,
-        activePreset: Store.get('activePreset', d.activePreset) || d.activePreset,
-        concurrency: Number(Store.get('concurrency', d.concurrency)) || d.concurrency
-      };
+      const kv = Settings.kv();
+      const s = {};
+      Object.keys(d).forEach(k => {
+        let v = kv.read(k, d[k]);
+        if (Settings.NUMERIC.indexOf(k) !== -1) {
+          v = Number(v) || d[k];
+        }
+        if (k === 'notifyEnabled') {
+          v = v !== false;
+        }
+        s[k] = v;
+      });
       return s;
     },
+
     save(patch) {
-      Object.keys(patch || {}).forEach(k => Store.set(k, patch[k]));
+      const kv = Settings.kv();
+      Object.keys(patch || {}).forEach(k => kv.write(k, patch[k]));
     }
   };
 
@@ -1054,9 +1217,18 @@
       }
     ],
 
+    /** 键值仓储：预设数组存在一个 key 里 */
+    _kv: null,
+
+    kv() {
+      if (!Presets._kv) {
+        Presets._kv = Utils.KeyValue.create('', {});
+      }
+      return Presets._kv;
+    },
+
     all() {
-      const raw = Store.get(Presets.KEY, []);
-      const list = Array.isArray(raw) ? raw : [];
+      const list = Presets.kv().readArray(Presets.KEY, []);
       // 内置预设始终在最前面
       const builtins = Presets.BUILTIN.map(b => {
         const over = list.find(x => x.id === b.id);
@@ -1101,8 +1273,7 @@
 
     /** 存一份（新建或更新） */
     save(preset) {
-      const list = Store.get(Presets.KEY, []);
-      const arr = Array.isArray(list) ? list : [];
+      const arr = Presets.kv().readArray(Presets.KEY, []);
       const now = Date.now();
       // 内置预设的 override 必须标上 builtin，否则会在列表里出现两份
       const isBuiltin = !!Presets.BUILTIN.find(b => b.id === preset.id);
@@ -1116,15 +1287,14 @@
           builtin: isBuiltin, updatedAt: now
         });
       }
-      Store.set(Presets.KEY, arr);
+      Presets.kv().write(Presets.KEY, arr);
       return preset;
     },
 
     /** 删一份（内置的不给删） */
     remove(id) {
-      const list = Store.get(Presets.KEY, []);
-      const arr = (Array.isArray(list) ? list : []).filter(x => x.id !== id && !x.builtin);
-      Store.set(Presets.KEY, arr);
+      const arr = Presets.kv().readArray(Presets.KEY, []).filter(x => x.id !== id && !x.builtin);
+      Presets.kv().write(Presets.KEY, arr);
       // 删掉的正好是当前用的 → 退回默认
       const s = Settings.load();
       if (s.activePreset === id) {
@@ -1453,7 +1623,7 @@
             // 正文段落：只在正文容器里取。
             // 绝不用 [dir="auto"] 全页兜底 —— 那会把侧边栏导航一起抓进来。
             const rich = scope.querySelector('[data-testid="twitterArticleRichTextView"]') || scope;
-            const paras = Array.prototype.slice.call(rich.querySelectorAll('p, li, h2, h3, blockquote'))
+            const paras = Utils.toArray(rich.querySelectorAll('p, li, h2, h3, blockquote'))
               .map(el => String(el.textContent || '').trim())
               .filter(t => t.length > 1);
             const unique = [];
@@ -1470,7 +1640,7 @@
             // 正文里的链接
             const links = [];
             const seen = new Set();
-            Array.prototype.slice.call(scope.querySelectorAll('a[href]')).forEach(a => {
+            Utils.toArray(scope.querySelectorAll('a[href]')).forEach(a => {
               const href = a.getAttribute('href') || '';
               if (!href || seen.has(href)) {
                 return;
@@ -1548,7 +1718,60 @@
     }
   };
 
-  const XAdapter = {
+  // ==================================================================
+  // 适配器契约
+  // ------------------------------------------------------------------
+  // 每个平台适配器必须提供同一套接口，UI/Worker 只认契约，不认平台：
+  //   platform       平台标识
+  //   currentAccount()  当前登录账号（拿不到就如实说「未识别」）
+  //   browserState()     浏览状态（登录/语言/深浅色）
+  //   parse(focusEl)     抓取 → { post, comments, focus, context, isConversation }
+  //   refreshUnits()     刷新可分析单元索引（X 用它做自愈）
+  //
+  // 基类给出**通用默认实现**，平台特有的地方各自覆盖 ——
+  // 免得每个适配器都抄一遍「取不到就返回空对象」。
+  // ==================================================================
+  const AdapterBase = {
+    /** 通用适配器的默认：取不到登录信息就如实说明 */
+    currentAccount() {
+      return '未识别';
+    },
+
+    /** 通用浏览状态：语言 + 深浅色 */
+    browserState() {
+      const parts = [];
+      const lang = document.documentElement.lang || 'zh';
+      parts.push('界面语言 ' + lang);
+      const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      parts.push(dark ? '深色模式' : '浅色模式');
+      return parts.join('；');
+    },
+
+    /** 默认没有可分析单元（只有 X 需要自愈扫描） */
+    refreshUnits() {
+      return { units: [], root: null };
+    },
+
+    /** 契约方法清单（extend 只补这些，不碰 extend 自己） */
+    METHODS: ['currentAccount', 'browserState', 'refreshUnits'],
+
+    /**
+     * 用基类补齐适配器缺失的方法。
+     * 平台覆盖的优先，基类只在没实现时兜底。
+     */
+    extend(impl) {
+      const out = {};
+      AdapterBase.METHODS.forEach(k => {
+        out[k] = typeof impl[k] === 'function' ? impl[k] : AdapterBase[k];
+      });
+      Object.keys(impl).forEach(k => {
+        out[k] = impl[k];
+      });
+      return out;
+    }
+  };
+
+  const XAdapter = AdapterBase.extend({
     platform: 'x',
 
     /** 详情页的焦点帖 id */
@@ -2186,9 +2409,9 @@
         isConversation: isConversation
       };
     }
-  };
+  });
 
-  const XhsAdapter = {
+  const XhsAdapter = AdapterBase.extend({
     platform: 'xiaohongshu',
 
     /**
@@ -2540,9 +2763,9 @@
         isConversation: true
       };
     }
-  };
+  });
 
-  const GenericAdapter = {
+  const GenericAdapter = AdapterBase.extend({
     platform: '通用网页',
 
     currentAccount() {
@@ -2601,7 +2824,7 @@
       }
       return { post: post, comments: comments, focus: null, context: null };
     }
-  };
+  });
 
   const Adapter = {
     get() {
@@ -2959,9 +3182,19 @@
   const Status = {
     KEY: 'status_map',
 
+    /** 键值仓储：状态表存一个 key，读-改-写走统一的串行链 */
+    _kv: null,
+
+    kv() {
+      if (!Status._kv) {
+        // 与 Vault 共用同一条串行链：库、队列、状态表必须一起串行
+        Status._kv = Utils.KeyValue.create('', {}, { serializer: Vault.serializer() });
+      }
+      return Status._kv;
+    },
+
     all() {
-      const raw = Store.get(Status.KEY, {});
-      return (raw && typeof raw === 'object') ? raw : {};
+      return Status.kv().readObject(Status.KEY, {});
     },
 
     get(unitId) {
@@ -2982,22 +3215,20 @@
       if (!unitId) {
         return null;
       }
-      return Vault._serial(() => {
-        const map = Status.all();
+      // 走仓储的 update：读-改-写整体串行，几个分析同时完成不会互相覆盖。
+      return Status.kv().update(Status.KEY, map => {
         map[unitId] = {
           state: state,
           entryId: entryId || (map[unitId] && map[unitId].entryId) || '',
           at: Date.now()
         };
-        Store.set(Status.KEY, map);
-        return map[unitId];
-      });
+      }).then(() => Status.all()[unitId]);
     },
 
     clear(unitId) {
-      const map = Status.all();
-      delete map[unitId];
-      Store.set(Status.KEY, map);
+      return Status.kv().update(Status.KEY, map => {
+        delete map[unitId];
+      });
     },
 
     /** 某个状态吗 */
@@ -6058,6 +6289,7 @@
       Vault: Vault,
       Worker: Worker,
       Deep: Deep,
+      Utils: Utils,
       Notifier: Notifier,
       Exporter: Exporter
     };

@@ -1,0 +1,17 @@
+#!/bin/sh
+# 提交前检查：目录布局 + 文件行数 + 注释行数 + md 套话 + 单行委托函数。
+# 规则见 docs/agents/LAYOUT.md、COMMENTS.md 与 MD-WRITING.md。
+# 生效方式：git config core.hooksPath .githooks
+# 临时跳过（不推荐）：git commit --no-verify
+root=$(git rev-parse --show-toplevel)
+if ! command -v node >/dev/null 2>&1; then
+  echo "❌ pre-commit：找不到 node。本仓库要求 Node 22.22.3（nvm use），先让它进 PATH 再提交。" >&2
+  exit 1
+fi
+bash "$root/scripts/precommit-format-staged.sh" || exit 1
+node "$root/scripts/check-comment-limit.mjs" || exit 1
+node "$root/scripts/check-md-filler.mjs" || exit 1
+node "$root/scripts/check-layout.mjs" || exit 1
+node "$root/scripts/check-file-length.mjs" || exit 1
+node "$root/scripts/check-delegate-wrapper.mjs" || exit 1
+exit 0
