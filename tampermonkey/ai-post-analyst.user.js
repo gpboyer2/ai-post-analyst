@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0719
+// @version      2026.12.0720
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0719',
+    VERSION: '2026.12.0720',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4945,6 +4945,12 @@
     /* 抓取预览：收在右栏顶部的一条窄条里，要看才展开 */
     #${PANEL_ID} .apa-preview{display:none;flex:none;max-height:46%;overflow-y:auto;
       border-bottom:1px solid var(--line);padding:12px 18px;background:var(--bg-soft)}
+    #${PANEL_ID} .apa-prev>summary{cursor:pointer;list-style:none;font-size:12px;color:var(--fg-mute);
+      display:flex;align-items:center;gap:6px}
+    #${PANEL_ID} .apa-prev>summary::-webkit-details-marker{display:none}
+    #${PANEL_ID} .apa-prev>summary:before{content:"▸";color:var(--brand)}
+    #${PANEL_ID} .apa-prev[open]>summary:before{content:"▾"}
+    #${PANEL_ID} .apa-prev-body{margin-top:10px}
     #${PANEL_ID} .apa-out{flex:1;min-height:0;overflow-y:auto;padding:18px 22px;line-height:1.75}
     /* 分析结果=正文 + 评论，两块竖向排列；评论只属于当前这条分析 */
     #${PANEL_ID} .apa-followup{flex:none;display:flex;flex-direction:column;max-height:38%;
@@ -5864,7 +5870,9 @@
             + '</div>');
         });
       }
-      box.innerHTML = lines.join('');
+      const summary = '已抓取：正文 ' + Text.count(post.text) + ' 字 · 评论 ' + (data.comments || []).length + ' 条 · 点开看原文/图片';
+      box.innerHTML = '<details class="apa-prev"><summary class="apa-prev-sum">' + Text.escape(summary)
+        + '</summary><div class="apa-prev-body">' + lines.join('') + '</div></details>';
     },
 
     /** 点开（目录条目或 ✦）即置已读，并立刻刷新左侧目录的未读标记 */
