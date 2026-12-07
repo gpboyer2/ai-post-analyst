@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0721
-// @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
+// @version      2026.12.0722
+// @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -43,7 +43,7 @@
  * 与它的差异：它「把帖子存下来」，本脚本「当场把帖子读给 AI 听」。
  *
  * 数据不出本机：请求打本机 magpie 网关（127.0.0.1:3430），不上传 Cookie；
- * 身份线索只传当前登录账号的 handle；另有「对抗式复核」让模型扮演反方。
+ * 身份线索只传当前登录账号的 handle。
  */
 
 (function () {
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0721',
+    VERSION: '2026.12.0722',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -174,31 +174,6 @@
 
       user: [
         '输出: 结论、风险与盲区、其他'
-      ].join('\n'),
-
-      verify: [
-        '你刚才给出的分析，现在交给一个挑剔的审稿人来挑错。',
-        '',
-        '请扮演反方，逐条检查上一份分析里的每一个事实性陈述与判断，输出：',
-        '',
-        '### 复核结论',
-        '一句话：这份分析是否可信，问题在哪。',
-        '',
-        '### 逐条挑错',
-        '用表格：',
-        '',
-        '| 原文论断 | 问题类型 | 说明 | 更正 |',
-        '|----------|----------|------|------|',
-        '',
-        '问题类型取值：事实错误 / 过度解读 / 证据不足 / 逻辑跳跃 / 忽略反证 / 无问题。',
-        '',
-        '### 被漏掉的东西',
-        '原分析没有提到、但从材料里能看出来的关键信息（尤其是评论区里被忽略的高质量反驳）。',
-        '',
-        '### 最终裁定',
-        '给出修正后的完整要点清单。',
-        '',
-        '只针对上一份分析，不要重新做一遍完整分析。'
       ].join('\n')
     },
 
@@ -4218,16 +4193,6 @@
       return lines.join('\n');
     },
 
-    /** 组装「对抗式复核」的 messages（带上第一份分析作为上下文） */
-    buildVerify(analysisText) {
-      const settings = Settings.load();
-      return [
-        { role: 'system', content: settings.systemPrompt },
-        { role: 'user', content: '这是刚才的分析内容：\n\n' + analysisText },
-        { role: 'user', content: settings.verify }
-      ];
-    },
-
     /**
      * 组装「用户评论 / 追问」的 messages：
      * 原始抓取内容 + 已生成的分析 + 之前的追问 + 用户这次的问题。
@@ -5390,7 +5355,6 @@
         '    <div class="apa-title">✦ AI 帖子分析师</div>',
         '    <div class="apa-sub" data-el="sub">等待抓取</div>',
         '    <div class="apa-head-actions">',
-        '      <button type="button" data-act="verify" disabled>对抗式复核</button>',
         '      <button type="button" data-act="copy">复制</button>',
         '      <button type="button" data-act="export">导出</button>',
         '      <button type="button" data-act="settings">设置</button>',
@@ -5462,7 +5426,6 @@
         this.openTocMenu(item.getAttribute('data-toc-entry'), e.clientX, e.clientY);
       });
 
-      DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
       DOM.on(root.querySelector('[data-act="copy"]'), 'click', () => {
         if (!this.lastAnalysis) {
           this.toast('还没有分析结果');
@@ -6686,37 +6649,6 @@
         return '评论 · @' + (ctx.focus.author || '匿名') + anc + ' · ' + n + ' 条评论';
       }
       return (data.platform || '') + ' · ' + n + ' 条评论';
-    },
-
-    async verify() {
-      if (this.busy || !this.lastAnalysis) {
-        return;
-      }
-      this.busy = true;
-      const btn = this.root.querySelector('[data-act="verify"]');
-      btn.disabled = true;
-      btn.textContent = '复核中…';
-      this.setStatus('正在进行对抗式复核…');
-      const out = this.el('out');
-      out.innerHTML = '<div class="apa-empty">复核中…</div>';
-
-      try {
-        const before = this.lastAnalysis;
-        const messages = PromptBuilder.buildVerify(before);
-        await this.runStream(messages, out);
-        // runStream 结束后 this.lastAnalysis 已是复核稿，
-        // 把它接在原稿后面，不要用 before 覆盖掉。
-        this.lastAnalysis = before + '\n\n---\n\n## 对抗式复核\n\n' + this.lastAnalysis;
-        out.innerHTML = Markdown.render(this.lastAnalysis);
-      } catch (error) {
-        const why = Gateway.explain(error);
-        this.setStatus('复核出错：' + why, 'err');
-        this.toast('复核出错：' + why);
-      } finally {
-        this.busy = false;
-        btn.disabled = false;
-        btn.textContent = '对抗式复核';
-      }
     },
 
     /** 跑一次流式请求，把增量渲染到面板 */
