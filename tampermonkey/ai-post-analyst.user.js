@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0725
+// @version      2026.12.0726
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0725',
+    VERSION: '2026.12.0726',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4190,7 +4190,7 @@
       // 保证帖子原文、评论区、链接、浏览状态一定会送到模型，不依赖占位符。
       const text = /\{\{\s*(post|comments|focusContext)\s*\}\}/.test(settings.userPrompt || '')
         ? text0
-        : (this.contentBlock(data) + '\n\n' + text0);
+        : (this.contentBlock(data) + '\n\n' + '-'.repeat(40) + '\n\n' + text0);
       const imageBlocks = this.imageBlock(images);
       const userContent = imageBlocks.length
         ? [{ type: 'text', text: text }].concat(imageBlocks)
