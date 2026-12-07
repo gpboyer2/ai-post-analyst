@@ -77,7 +77,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0714',
+    VERSION: '2026.12.0715',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 2,
@@ -167,11 +167,7 @@
       ].join('\n'),
 
       user: [
-        '### 结论',
-        '一句话说清这条帖子（或某条评论）到底是什么主张、值不值得信。',
-        '',
-        '### 风险与盲区',
-        '信息缺口在哪、被忽略的前提是什么、哪些结论不能从中推出；可核查的说法说明页内是否给出了证据。'
+        '输出: 结论、风险与盲区、其他'
       ].join('\n'),
 
       verify: [
@@ -1092,9 +1088,11 @@
       Settings.kv().write('systemPrompt', s.systemPrompt);
     },
 
-    /** 用户提示词不再用占位符：仍含 {{...}} 的旧模板换成新版（内容由脚本自动注入） */
+    /** 用户提示词统一成简短文案：仍带 {{...}} 占位符或旧版内联说明的，换成新版 */
     migrateUserPromptPlaceholders(s) {
-      if (!s.userPrompt || s.userPrompt.indexOf('{{') === -1) {
+      const text = s.userPrompt || '';
+      const legacy = text.indexOf('{{') !== -1 || text.indexOf('一句话说清这条帖子') !== -1;
+      if (!legacy) {
         return;
       }
       s.userPrompt = CONFIG.PROMPT.user;
