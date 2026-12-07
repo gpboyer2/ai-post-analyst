@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0729
+// @version      2026.12.0730
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0729',
+    VERSION: '2026.12.0730',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4837,7 +4837,7 @@
     #${PANEL_ID} .apa-toc-empty{padding:10px 8px;color:var(--fg-mute);font-size:11.5px;line-height:1.6}
 
     /* ---- 设置面板分节导航 ---------------------------------------- */
-    #${PANEL_ID} .apa-set-nav{display:flex;gap:4px;padding:10px 20px 0;border-bottom:1px solid var(--line);
+    #${PANEL_ID} .apa-set-nav{display:flex;gap:4px;padding:10px 20px 0;
       flex:none;flex-wrap:wrap}
     #${PANEL_ID} .apa-set-nav span{padding:6px 13px;border-radius:8px;cursor:pointer;font-size:12.5px;
       color:var(--fg-mute);border:1px solid transparent}
