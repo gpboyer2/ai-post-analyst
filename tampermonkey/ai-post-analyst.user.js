@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0727
+// @version      2026.12.0728
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0727',
+    VERSION: '2026.12.0728',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4204,15 +4204,10 @@
       ];
     },
 
-    /** 正文块：帖子链接/作者/时间 + 正文 + 必要的引用与评论区（评论为 0 时不发） */
+    /** 正文块：帖子链接/作者/时间 + 正文 + 评论区（评论为 0 时不发） */
     contentBlock(data) {
       const lines = [];
       lines.push(this.postBlock(data));
-      const ctxBlock = this.contextBlock(data);
-      if (ctxBlock) {
-        lines.push('');
-        lines.push(ctxBlock);
-      }
       const comments = data.comments || [];
       if (comments.length) {
         lines.push('');
@@ -6132,7 +6127,17 @@
       }
       const msgs = PromptBuilder.build(data);
       const text = msgs.map(m => '[' + (m.role === 'system' ? '系统提示词' : '用户提示词') + ']\n' + m.content).join('\n\n' + '-'.repeat(40) + '\n\n');
-      box.innerHTML = '<div class="apa-source">' + Text.escape(text) + '</div>';
+      const media = (data.post && data.post.media) || [];
+      let html = '';
+      if (media.length) {
+        html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">'
+          + media.slice(0, CONFIG.MAX_IMAGES).map(m => (m.type === 'video'
+            ? '<div style="width:96px;height:96px;border-radius:8px;background:#22262b;display:flex;align-items:center;justify-content:center;font-size:11px;color:#9aa4ad">视频</div>'
+            : '<img src="' + Text.escape(m.url || '') + '" alt="' + Text.escape(m.alt || '')
+              + '" style="width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid #2f3336">')).join('')
+          + '</div>';
+      }
+      box.innerHTML = html + '<div class="apa-source">' + Text.escape(text) + '</div>';
     },
 
     // ---- 设置 ----
