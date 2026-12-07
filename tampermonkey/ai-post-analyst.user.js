@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0724
+// @version      2026.12.0725
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0724',
+    VERSION: '2026.12.0725',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4937,9 +4937,6 @@
       display:flex;justify-content:space-between;align-items:center;gap:8px}
     #${PANEL_ID} .apa-left-body{flex:1;overflow-y:auto;padding:12px}
     #${PANEL_ID} .apa-right{flex:1;display:flex;flex-direction:column;min-height:0}
-    /* 抓取预览：收在右栏顶部的一条窄条里，要看才展开 */
-    #${PANEL_ID} .apa-preview{display:none;flex:none;max-height:46%;overflow-y:auto;
-      border-bottom:1px solid var(--line);padding:12px 18px;background:var(--bg-soft)}
     #${PANEL_ID} .apa-out{flex:1;min-height:0;overflow-y:auto;padding:18px 22px;line-height:1.75}
     /* 分析结果=正文 + 评论，两块竖向排列；评论只属于当前这条分析 */
     #${PANEL_ID} .apa-followup{flex:none;display:flex;flex-direction:column;max-height:38%;
@@ -4993,10 +4990,6 @@
       max-height:280px;overflow-y:auto}
     @keyframes apa-blink{0%,50%{opacity:1}51%,100%{opacity:0}}
     #${PANEL_ID} .apa-empty{color:var(--fg-mute);padding:40px 10px;text-align:center}
-    #${PANEL_ID} .apa-meta{background:var(--bg-soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;
-      margin-bottom:12px;font-size:12.5px;line-height:1.7}
-    #${PANEL_ID} .apa-meta b{color:var(--warn);font-weight:600}
-    #${PANEL_ID} .apa-meta .k{color:var(--fg-mute)}
     #${PANEL_ID} .apa-status{font-size:12px;color:var(--fg-mute);margin-left:auto;white-space:nowrap;
       align-self:center}
     #${PANEL_ID} .apa-status.err{color:var(--err)}
@@ -5011,7 +5004,6 @@
     /* 面板内所有可滚区域都吃掉边界回弹，滚轮到头后不把页面带着滚 */
     #${PANEL_ID} .apa-panel,
     #${PANEL_ID} .apa-left-body,
-    #${PANEL_ID} .apa-preview,
     #${PANEL_ID} .apa-out,
     #${PANEL_ID} .apa-followup-list,
     #${PANEL_ID} .apa-scroll,
@@ -5047,10 +5039,6 @@
     .apa-ctx-menu button.danger{color:#e5484d}
     #${PANEL_ID} .apa-set-foot{padding:12px 20px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
     #${PANEL_ID} .apa-check{color:var(--ok);font-size:12px;margin-left:8px}
-    #${PANEL_ID} .apa-preview-card{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;
-      cursor:pointer;font-size:12.5px}
-    #${PANEL_ID} .apa-preview-card:hover{background:var(--bg-soft)}
-    #${PANEL_ID} .apa-preview-card .t{color:var(--fg-mute);font-size:11.5px;margin-top:3px}
   `;
 
   // ==================================================================
@@ -5394,7 +5382,6 @@
         '        <span class="apa-tab" data-tab="source">送入模型的内容</span>',
         '        <span class="apa-status" data-el="status"></span>',
         '      </div>',
-        '      <div class="apa-preview" data-el="previewBox"></div>',
         '      <div class="apa-out apa-scroll" data-el="out">',
         '        <div class="apa-empty">点页面上任意一条帖子或评论旁边的 ✦，它就开始分析。<br>'
           + '你接着逛就行 —— 结果出来会右上角提醒你，想看的时候随时点开。</div>',
@@ -5471,7 +5458,6 @@
         try {
           const data = await Capture.run(el);
           this.lastData = data;
-          this.renderPreview(data);
           this.setStatus('已重新抓取');
         } catch (error) {
           Logger.error(error);
@@ -5537,10 +5523,6 @@
       const followup = this.el('followup');
       if (followup) {
         followup.style.display = tab === 'result' ? 'flex' : 'none';
-      }
-      const previewBox = this.el('previewBox');
-      if (previewBox) {
-        previewBox.style.display = (tab === 'source' && previewBox.innerHTML.trim()) ? 'block' : 'none';
       }
       if (tab === 'source') {
         this.renderSource();
@@ -5762,103 +5744,6 @@
       });
     },
 
-    renderPreview(data) {
-      // 抓取预览现在渲染到「送入模型的内容」标签的上方 ——
-      // 左栏改成了目录树。预览里的图片缩略图、链接域名是 prompt 里没有的，
-      // 所以仍然要留着给人看。
-      const box = this.el('previewBox');
-      if (!box) {
-        return;
-      }
-      box.style.display = (this.tab === 'source') ? 'block' : 'none';
-      if (!data) {
-        box.innerHTML = '<div class="apa-empty">还没抓取</div>';
-        return;
-      }
-      const post = data.post || {};
-      const lines = [];
-      lines.push('<div class="apa-meta">');
-      lines.push('<div><span class="k">平台</span> <b>' + Text.escape(data.platform) + '</b></div>');
-      lines.push('<div><span class="k">账号</span> ' + Text.escape(data.account) + '</div>');
-      lines.push('<div><span class="k">状态</span> ' + Text.escape(data.browserState) + '</div>');
-      lines.push('<div><span class="k">正文</span> ' + Text.count(post.text) + ' 字</div>');
-      lines.push('<div><span class="k">评论</span> ' + (data.comments || []).length + ' 条</div>');
-      lines.push('</div>');
-
-      // 焦点：分析的是整条帖子，还是某一条评论
-      const ctx = data.context;
-      if (ctx && ctx.focus) {
-        const isComment = !ctx.focus.isRoot;
-        lines.push('<div style="margin-bottom:12px;border:1px solid ' + (isComment ? 'rgba(124,92,255,.5)' : 'rgba(245,197,24,.45)')
-          + ';border-radius:9px;padding:9px 11px">');
-        lines.push('<div style="font-size:11.5px;color:#9aa4ad;margin-bottom:5px">'
-          + (isComment ? '本次分析对象：一条评论' : '本次分析对象：主帖') + '</div>');
-        if (isComment) {
-          lines.push('<div style="font-size:12.5px;line-height:1.6">' + Text.escape(Text.cut(ctx.focus.text || '', 200)) + '</div>');
-          lines.push('<div style="font-size:11.5px;color:#71767b;margin-top:5px">by @'
-            + Text.escape(ctx.focus.author || '匿名')
-            + ' · 第 ' + (ctx.focus.depth || 0) + ' 层'
-            + (ctx.ancestors && ctx.ancestors.length ? ' · 带 ' + ctx.ancestors.length + ' 层上文' : '')
-            + (ctx.siblings && ctx.siblings.length ? ' · 同层 ' + ctx.siblings.length + ' 条' : '')
-            + '</div>');
-        } else {
-          lines.push('<div style="font-size:12.5px;line-height:1.6">' + Text.escape(Text.cut(post.text || '（无正文）', 200)) + '</div>');
-          lines.push('<div style="font-size:11.5px;color:#71767b;margin-top:5px">by @'
-            + Text.escape(post.author || post.handle || '未知') + '</div>');
-        }
-        lines.push('</div>');
-      }
-
-      if (post.title) {
-        lines.push('<div style="font-weight:600;margin-bottom:6px">' + Text.escape(post.title) + '</div>');
-      }
-      if (post.author) {
-        lines.push('<div style="color:#71767b;font-size:12px;margin-bottom:8px">' + Text.escape(post.author)
-          + (post.handle ? ' @' + Text.escape(post.handle) : '') + '</div>');
-      }
-      lines.push('<div class="apa-source">' + Text.escape(Text.clip(post.text || '（无正文）', 900)) + '</div>');
-
-      // 图片：把缩略图摆出来，并标出哪几张已经取到内容
-      const media = post.media || [];
-      const gotImages = this.lastImages || [];
-      if (media.length) {
-        lines.push('<div style="margin-top:14px;font-size:12px;color:#f5c518">图片（' + media.length + ' 张'
-          + (gotImages.length ? '，已取到 ' + gotImages.length + ' 张送去模型' : '，未取到内容') + '）</div>');
-        lines.push('<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:7px">');
-        media.slice(0, CONFIG.MAX_IMAGES).forEach(function (m) {
-          if (m.type === 'video') {
-            lines.push('<div style="width:76px;height:76px;border-radius:7px;background:#22262b;display:flex;'
-              + 'align-items:center;justify-content:center;font-size:11px;color:#9aa4ad">视频</div>');
-            return;
-          }
-          lines.push('<img src="' + Text.escape(m.url || '') + '" alt="'
-            + Text.escape(m.alt || '') + '" style="width:76px;height:76px;object-fit:cover;border-radius:7px;'
-            + 'border:1px solid #2f3336">');
-        });
-        lines.push('</div>');
-      }
-
-      // 外部链接
-      const links = post.links || [];
-      if (links.length) {
-        lines.push('<div style="margin-top:14px;font-size:12px;color:#f5c518">引用链接（' + links.length + ' 个）</div>');
-        links.slice(0, 8).forEach(function (l) {
-          lines.push('<div style="font-size:11.5px;color:#b7c0c8;margin-top:5px;word-break:break-all">'
-            + (l.domain ? '<span style="color:#7c5cff">' + Text.escape(l.domain) + '</span> · ' : '')
-            + Text.escape(l.shown || l.url) + '</div>');
-        });
-      }
-      if ((data.comments || []).length) {
-        lines.push('<div style="margin-top:14px;font-size:12px;color:#f5c518">评论区（前 5 条）</div>');
-        data.comments.slice(0, 5).forEach(c => {
-          lines.push('<div class="apa-preview-card" style="cursor:default;margin-top:6px">'
-            + '<div>' + Text.escape(Text.cut(c.text, 120)) + '</div>'
-            + '<div class="t">' + Text.escape(c.author || '匿名') + (c.likes ? ' · 赞 ' + Text.escape(c.likes) : '') + '</div>'
-            + '</div>');
-        });
-      }
-      box.innerHTML = lines.join('');
-    },
 
     /** 点开（目录条目或 ✦）即置已读，并立刻刷新左侧目录的未读标记 */
     markReadNow(entryId, hit) {
@@ -5967,7 +5852,6 @@
       this.build();
       this.root.style.display = 'flex';
       this.lastData = hit.snapshot || null;
-      this.renderPreview(this.lastData);
       this.markReadNow(entryId, hit);
       this.renderToc();
       this.locateTocEntry(entryId);
@@ -6239,11 +6123,13 @@
       if (!box) {
         return;
       }
-      if (!this.lastData) {
+      const hit = this.currentEntryId ? Vault.find(this.currentEntryId) : null;
+      const data = (hit && hit.snapshot) || this.lastData;
+      if (!data) {
         box.innerHTML = '<div class="apa-empty">还没抓取</div>';
         return;
       }
-      const msgs = PromptBuilder.build(this.lastData);
+      const msgs = PromptBuilder.build(data);
       const text = msgs.map(m => '[' + (m.role === 'system' ? '系统提示词' : '用户提示词') + ']\n' + m.content).join('\n\n' + '-'.repeat(40) + '\n\n');
       box.innerHTML = '<div class="apa-source">' + Text.escape(text) + '</div>';
     },
