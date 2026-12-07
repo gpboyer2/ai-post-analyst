@@ -77,7 +77,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0716',
+    VERSION: '2026.12.0717',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -106,6 +106,8 @@
     MAX_CONCURRENT: 3,        // 同时跑几个
     MAX_COMMENT_CHARS: 600,   // 单条评论最多多少字
     MAX_POST_CHARS: 12000,    // 主帖正文最多多少字
+    X_REPLY_MAX_PAGES: 25,    // X 评论区最多翻几页（TweetDetail 分页）
+    X_REPLY_MAX_COMMENTS: 500, // X 评论最多收多少条
 
     // ---- 图片 ----
     // 图片要真正送给模型看：拉成 data: URL 放进 image_url 块。
@@ -1647,6 +1649,250 @@
   // 基类给出**通用默认实现**，平台特有的地方各自覆盖 ——
   // 免得每个适配器都抄一遍「取不到就返回空对象」。
   // ==================================================================
+  // ==================================================================
+  // 2.95 X 会话抓取：用 TweetDetail GraphQL 取「主帖 + 整条评论树」
+  // ------------------------------------------------------------------
+  // DOM 抓评论脆弱（虚拟列表、懒加载、选择器常变），常抓成 0 条。
+  // 这里直接调 X 自己的 TweetDetail 接口分页取全，页面内自带登录 cookie，
+  // 无需额外鉴权、无需 transaction-id。失败则调用方回退 DOM。
+  // ==================================================================
+  const XConversation = {
+    BEARER: 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
+    ENDPOINT: 'https://x.com/i/api/graphql/_8aYOgEDz35BrBcBal1-_w/TweetDetail',
+    FEATURES: {"rweb_video_screen_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"rweb_tipjar_consumption_enabled":true,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"responsive_web_graphql_skip_user_profile_image_extensions_enabled":false,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":true,"responsive_web_jetfuel_frame":false,"responsive_web_grok_share_attachment_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"tweet_awards_web_tipping_enabled":false,"responsive_web_grok_show_grok_translated_post":false,"responsive_web_grok_analysis_button_from_backend":false,"creator_subscriptions_quote_tweet_preview_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_enhance_cards_enabled":false},
+    FIELD_TOGGLES: {"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false},
+
+    /** 从 cookie 读 ct0 作为 CSRF token */
+    csrf() {
+      const m = document.cookie.match(/(?:^|;\s*)ct0=([^;]+)/);
+      return m ? decodeURIComponent(m[1]) : '';
+    },
+
+    unwrap(o) {
+      if (!o || typeof o !== 'object') {
+        return {};
+      }
+      return o.tweet && typeof o.tweet === 'object' ? o.tweet : o;
+    },
+
+    userName(userResult) {
+      const u = userResult || {};
+      const core = u.core || {};
+      const lg = u.legacy || {};
+      return {
+        name: core.name != null ? core.name : (lg.name || ''),
+        handle: core.screen_name != null ? core.screen_name : (lg.screen_name || '')
+      };
+    },
+
+    fullText(t) {
+      const tweet = this.unwrap(t);
+      const note = ((tweet.note_tweet || {}).note_tweet_results || {}).result || {};
+      const text = note.text || (tweet.legacy || {}).full_text || '';
+      return String(text).replace(/https?:\/\/t\.co\/\w+\s*$/, '').trim();
+    },
+
+    mediaOf(t) {
+      const tweet = this.unwrap(t);
+      const list = ((tweet.legacy || {}).extended_entities || {}).media || [];
+      const out = [];
+      list.forEach(x => {
+        if (x.video_info) {
+          out.push({ type: 'video' });
+        } else if (x.media_url_https) {
+          out.push({ type: 'photo', url: x.media_url_https + '?name=orig' });
+        }
+      });
+      return out;
+    },
+
+    /** tweet object → 统一记录 */
+    record(t) {
+      const tweet = this.unwrap(t);
+      const lg = tweet.legacy || {};
+      if (!lg || !tweet.rest_id) {
+        return null;
+      }
+      const u = this.userName(((tweet.core || {}).user_results || {}).result || {});
+      return {
+        id: tweet.rest_id,
+        author: u.name,
+        handle: u.handle,
+        text: this.fullText(tweet),
+        likes: lg.favorite_count != null ? String(lg.favorite_count) : '',
+        replies: lg.reply_count != null ? String(lg.reply_count) : '',
+        createdAt: lg.created_at || '',
+        media: this.mediaOf(tweet)
+      };
+    },
+
+    entriesOf(instructions) {
+      for (let i = instructions.length - 1; i >= 0; i--) {
+        if (instructions[i] && instructions[i].type === 'TimelineAddEntries') {
+          return instructions[i].entries || [];
+        }
+      }
+      return [];
+    },
+
+    nextCursor(instructions, entries) {
+      let val = '';
+      instructions.forEach(inst => {
+        if (inst.type === 'TimelineReplaceEntry') {
+          const c = (inst.entry || {}).content || {};
+          const ct = String(c.cursorType || '').toLowerCase();
+          if ((ct === 'bottom' || ct === 'showmorethreads') && c.value) {
+            val = c.value;
+          }
+        }
+      });
+      if (val) {
+        return val;
+      }
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i];
+        const eid = String(e.entryId || '').toLowerCase();
+        const c = e.content || {};
+        const ct = String(c.cursorType || '').toLowerCase();
+        if (eid.indexOf('cursor-bottom') >= 0 || eid.indexOf('showmorethreads') >= 0
+          || ct === 'bottom' || ct === 'showmorethreads') {
+          const v = c.value || ((c.itemContent || {}).value);
+          if (v) {
+            return v;
+          }
+        }
+      }
+      return '';
+    },
+
+    async fetchPage(id, cursor) {
+      const variables = {
+        focalTweetId: id, cursor: cursor, referrer: 'tweet',
+        with_rux_injections: false, rankingMode: 'Relevance',
+        includePromotedContent: false, withCommunity: true,
+        withQuickPromoteEligibilityTweetFields: true, withBirdwatchNotes: true, withVoice: true
+      };
+      const url = this.ENDPOINT + '?' + new URLSearchParams({
+        variables: JSON.stringify(variables),
+        features: JSON.stringify(this.FEATURES),
+        fieldToggles: JSON.stringify(this.FIELD_TOGGLES)
+      }).toString();
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), CONFIG.DEEP_FETCH_TIMEOUT) : 0;
+      try {
+        const res = await fetch(url, {
+          credentials: 'include',
+          signal: ctl ? ctl.signal : undefined,
+          headers: {
+            authorization: this.BEARER,
+            'x-csrf-token': this.csrf(),
+            'content-type': 'application/json'
+          }
+        });
+        if (!res.ok) {
+          throw new Error('HTTP ' + res.status);
+        }
+        return await res.json();
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
+      }
+    },
+
+    /** 取某条推文的主帖 + 整条评论树；取不到返回 null（调用方回退 DOM） */
+    async fetchAll(id, opts) {
+      const maxPages = Math.max(1, Math.min(Number(opts && opts.maxPages) || CONFIG.X_REPLY_MAX_PAGES, 40));
+      const maxComments = CONFIG.X_REPLY_MAX_COMMENTS;
+      const seen = new Set();
+      const comments = [];
+      let focal = null;
+      let cursor = '';
+      let lastCursor = null;
+      let stall = 0;
+      let prev = 0;
+      for (let page = 0; page < maxPages; page++) {
+        let data;
+        try {
+          data = await this.fetchPage(id, cursor);
+        } catch (error) {
+          if (!focal && !comments.length) {
+            return null;
+          }
+          break;
+        }
+        if (!data || (data.errors && !data.data)) {
+          break;
+        }
+        const instructions = (((data.data || {}).threaded_conversation_with_injections_v2 || {}).instructions) || [];
+        const entries = this.entriesOf(instructions);
+        entries.forEach(entry => {
+          const eid = String(entry.entryId || '');
+          const content = entry.content || {};
+          if (eid === 'tweet-' + id) {
+            const res = ((content.itemContent || {}).tweet_results || {}).result;
+            if (res) {
+              focal = this.record(res);
+            }
+          }
+          if (eid.indexOf('conversationthread') >= 0) {
+            (content.items || []).forEach(item => {
+              const ic = ((item.item || {}).itemContent) || item.itemContent || {};
+              const res = (ic.tweet_results || {}).result;
+              const rec = res ? this.record(res) : null;
+              if (rec && rec.id !== id && !seen.has(rec.id)) {
+                seen.add(rec.id);
+                comments.push(rec);
+              }
+            });
+          }
+        });
+        if (comments.length <= prev) {
+          stall++;
+        } else {
+          stall = 0;
+        }
+        prev = comments.length;
+        const next = this.nextCursor(instructions, entries);
+        if (!next || next === lastCursor || stall >= 3 || comments.length >= maxComments) {
+          break;
+        }
+        lastCursor = next;
+        cursor = next;
+        await Utils.delay(400);
+      }
+      if (!focal && !comments.length) {
+        return null;
+      }
+      const handle = focal ? focal.handle : '';
+      return {
+        post: {
+          id: id,
+          url: 'https://x.com/' + (handle || 'i') + '/status/' + id,
+          author: focal ? focal.author : '',
+          handle: handle,
+          title: '',
+          text: focal ? focal.text : '',
+          createdAt: focal ? focal.createdAt : '',
+          stats: focal ? { replies: focal.replies, likes: focal.likes } : {},
+          tags: [],
+          media: focal ? focal.media : [],
+          quote: null,
+          links: [],
+          card: null
+        },
+        comments: comments.map(c => ({
+          author: c.author,
+          handle: c.handle,
+          text: c.text,
+          likes: c.likes,
+          time: c.createdAt,
+          replies: []
+        }))
+      };
+    }
+  };
+
   const AdapterBase = {
     /** 通用适配器的默认：取不到登录信息就如实说明 */
     currentAccount() {
@@ -2801,6 +3047,29 @@
      * focusEl：用户点了哪条帖子/评论的 ✦ 按钮（DOM 节点）。
      *           给了就以它为焦点，并把父帖与同层讨论一起带上。
      */
+    /** 定位当前要分析的推文 id：优先 URL，其次所点单元的 status 链接 */
+    resolveTweetId(focusEl, parsed) {
+      const m = location.pathname.match(/\/status\/(\d+)/);
+      if (m) {
+        return m[1];
+      }
+      const art = focusEl && focusEl.closest ? focusEl.closest('article') : null;
+      const link = art && art.querySelector('a[href*="/status/"]');
+      if (link) {
+        const mm = (link.getAttribute('href') || '').match(/\/status\/(\d+)/);
+        if (mm) {
+          return mm[1];
+        }
+      }
+      if (parsed && parsed.post && parsed.post.url) {
+        const mm = parsed.post.url.match(/\/status\/(\d+)/);
+        if (mm) {
+          return mm[1];
+        }
+      }
+      return '';
+    },
+
     async run(focusEl, unitId) {
       const adapter = Adapter.get();
       // 下滚是全局副作用，两条同时滚会互相把页面滚回去、抓错内容，所以要互斥。
@@ -2812,6 +3081,21 @@
           await this.scrollForComments();
         }
         const parsed = adapter.parse(focusEl);
+        // X：改用 TweetDetail 接口取「主帖 + 整条评论树」，DOM 抓评论不可靠
+        if (PLATFORM === 'x') {
+          const tweetId = this.resolveTweetId(focusEl, parsed);
+          if (tweetId) {
+            try {
+              const conv = await XConversation.fetchAll(tweetId, { maxPages: CONFIG.X_REPLY_MAX_PAGES });
+              if (conv && conv.post && (conv.post.text || conv.comments.length)) {
+                parsed.post = conv.post;
+                parsed.comments = conv.comments;
+              }
+            } catch (error) {
+              Logger.warn('X 会话接口抓取失败，回退 DOM：', error && error.message);
+            }
+          }
+        }
         const comments = parsed.comments || [];
         // 深挖：引用链挖到底 + X 长文正文取回。
         // 只在详情页（有主帖 id）时做，时间线上没有可挖的引用链。
