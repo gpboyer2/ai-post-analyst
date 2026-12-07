@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0726
+// @version      2026.12.0727
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0726',
+    VERSION: '2026.12.0727',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -3838,16 +3838,19 @@
     postBlock(data) {
       const post = data.post || {};
       const lines = [];
-      if (post.title) {
-        lines.push('标题：' + post.title);
+      if (post.url) {
+        lines.push('帖子链接：' + post.url);
       }
-      if (post.author || post.handle) {
-        lines.push('作者：' + [post.author, post.handle ? '@' + post.handle : ''].filter(Boolean).join(' '));
+      const who = [post.author, post.handle ? '@' + post.handle : ''].filter(Boolean).join(' ');
+      if (who) {
+        lines.push('作者：' + who);
       }
       if (post.createdAt) {
         lines.push('发布时间：' + post.createdAt);
       }
-      lines.push('互动数据：' + this.statsText(post.stats));
+      if (post.title) {
+        lines.push('标题：' + post.title);
+      }
       if (post.tags && post.tags.length) {
         lines.push('话题标签：' + post.tags.join('、'));
       }
@@ -4201,25 +4204,21 @@
       ];
     },
 
-    /** 把浏览状态、帖子正文、焦点上下文、评论区拼成一段完整内容块 */
+    /** 正文块：帖子链接/作者/时间 + 正文 + 必要的引用与评论区（评论为 0 时不发） */
     contentBlock(data) {
       const lines = [];
-      lines.push('## 当前浏览状态');
-      lines.push('- 页面平台：' + (data.platform || ''));
-      lines.push('- 页面地址：' + (data.url || ''));
-      lines.push('- 当前登录账号：' + (data.account || ''));
-      lines.push('- 浏览状态：' + (data.browserState || ''));
-      lines.push('');
-      lines.push('## 帖子内容');
       lines.push(this.postBlock(data));
       const ctxBlock = this.contextBlock(data);
       if (ctxBlock) {
         lines.push('');
         lines.push(ctxBlock);
       }
-      lines.push('');
-      lines.push('## 评论区内容（' + ((data.comments || []).length) + ' 条）');
-      lines.push(this.commentBlock(data.comments));
+      const comments = data.comments || [];
+      if (comments.length) {
+        lines.push('');
+        lines.push('## 评论区（' + comments.length + ' 条）');
+        lines.push(this.commentBlock(comments));
+      }
       return lines.join('\n');
     },
 
@@ -4233,8 +4232,10 @@
       const lines = [];
       lines.push('## 原始抓取内容');
       lines.push(this.postBlock(data));
-      lines.push('');
-      lines.push(this.commentBlock(data.comments || []));
+      if ((data.comments || []).length) {
+        lines.push('');
+        lines.push(this.commentBlock(data.comments || []));
+      }
       lines.push('');
       lines.push(this.quoteChainBlock(data));
       lines.push(this.articleBlock(data));
