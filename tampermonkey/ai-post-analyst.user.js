@@ -77,7 +77,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0717',
+    VERSION: '2026.12.0718',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -3532,9 +3532,48 @@
       });
     },
 
-    /** 入队：抓快照 → 存库 → 排队 */
-    async submit(data, options) {
+    /** 内容签名：同一帖/同一评论用同一签名，用来去重 */
+    signatureOf(data, opts) {
+      const post = data.post || {};
+      const focus = data.focus || {};
+      const raw = [(opts && opts.unitId) || data.unitId || '', post.url || post.id || '', post.text || '', focus.text || ''].join('\u0001');
+      let h = 5381;
+      for (let i = 0; i < raw.length; i++) {
+        h = ((h * 33) ^ raw.charCodeAt(i)) >>> 0;
+      }
+      return 'sig' + h.toString(36) + '-' + raw.length;
+    },
+
+    /** 已有同内容任务（排队中/分析中/已完成）→ 返回它，用于去重 */
+    findBySig(sig) {
+      if (!sig) {
+        return null;
+      }
+      const all = Vault.queue().concat(Vault.day(Vault.todayKey()));
+      return all.find(e => e.sig === sig && (e.status === 'queued' || e.status === 'running' || e.status === 'done')) || null;
+    },
+
+    /** 入队：去重 + 抓快照 → 存库 → 排队 */
+    submit(data, options) {
       const opts = options || {};
+      const sig = Worker.signatureOf(data, opts);
+      const active = Worker.findBySig(sig);
+      if (active) {
+        return Promise.resolve(active);
+      }
+      if (!Worker._pending) {
+        Worker._pending = {};
+      }
+      if (Worker._pending[sig]) {
+        return Worker._pending[sig];
+      }
+      const task = Worker.doSubmit(data, opts, sig);
+      Worker._pending[sig] = task;
+      task.then(() => { delete Worker._pending[sig]; }, () => { delete Worker._pending[sig]; });
+      return task;
+    },
+
+    async doSubmit(data, opts, sig) {
       const id = 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const day = Vault.todayKey();
 
@@ -3560,6 +3599,7 @@
       const entry = {
         id: id,
         day: day,
+        sig: sig,
         kind: opts.kind || (data.focus && !data.focus.isRoot && !data.focus.isCard ? 'comment' : 'post'),
         status: 'queued',
         error: '',
