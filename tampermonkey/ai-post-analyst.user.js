@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0728
+// @version      2026.12.0729
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0728',
+    VERSION: '2026.12.0729',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -166,7 +166,7 @@
     // ---- 提示词（用户可改，写进设置里）----
     PROMPT: {
       system: [
-        '你是一名严谨的社交媒体帖子分析师。用户想知道这个帖子讲了些什么，并核实帖子和评论区所说的内容。',
+        '你是一名严谨的社交媒体帖子分析师。用户想知道这个帖子讲了些什么，并要求你核实帖子和评论区所说的内容。',
         '',
         '工作要求：',
         '1. 用中文输出。语气直接，不要客套，不要重复原文。'
@@ -1039,6 +1039,7 @@
         }
         s[k] = v;
       });
+      Settings.migrateSystemPromptWording(s);
       return s;
     },
 
@@ -1052,6 +1053,16 @@
       }
       const oldParts = ['### 内容总结', '### 事实核查表', '### 引用链接核查'];
       return oldParts.filter(p => text.indexOf(p) !== -1).length >= 2;
+    },
+
+    /** 系统提示词措辞升级：仅把「仍是旧默认那句」的换成新句，自定义过的不动 */
+    migrateSystemPromptWording(s) {
+      const neu = CONFIG.PROMPT.system;
+      const old = neu.replace('并要求你核实', '并核实');
+      if (old !== neu && (s.systemPrompt || '') === old) {
+        s.systemPrompt = neu;
+        Settings.kv().write('systemPrompt', neu);
+      }
     },
 
     /** 判断是否旧版内置提示词（含占位符或旧默认特征），用于提示用户是否更新 */
