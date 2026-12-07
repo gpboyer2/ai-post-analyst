@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0723
+// @version      2026.12.0724
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0723',
+    VERSION: '2026.12.0724',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -3532,80 +3532,109 @@
       return all.find(e => e.sig === sig && (e.status === 'queued' || e.status === 'running' || e.status === 'done')) || null;
     },
 
-    /** 入队：去重 + 抓快照 → 存库 → 排队 */
-    submit(data, options) {
-      const opts = options || {};
-      const sig = Worker.signatureOf(data, opts);
+    /** 立即建「抓取中」条目并入队：图标/目录/弹窗马上响应，抓取放后台 */
+    enqueueCapturing(unit, unitId) {
+      const data = {
+        platform: Adapter.get().platform,
+        url: location.href,
+        post: (unit && unit.data) || {},
+        unitId: unitId || (unit && unit.id) || ''
+      };
+      const sig = Worker.signatureOf(data, { unitId: data.unitId });
       const active = Worker.findBySig(sig);
       if (active) {
         return Promise.resolve(active);
       }
-      if (!Worker._pending) {
-        Worker._pending = {};
+      if (!Worker._capPending) {
+        Worker._capPending = {};
       }
-      if (Worker._pending[sig]) {
-        return Worker._pending[sig];
+      if (Worker._capPending[sig]) {
+        return Worker._capPending[sig];
       }
-      const task = Worker.doSubmit(data, opts, sig);
-      Worker._pending[sig] = task;
-      task.then(() => { delete Worker._pending[sig]; }, () => { delete Worker._pending[sig]; });
+      const task = Worker.doEnqueueCapture(unit, data, sig);
+      Worker._capPending[sig] = task;
+      task.then(() => { delete Worker._capPending[sig]; }, () => { delete Worker._capPending[sig]; });
       return task;
     },
 
-    async doSubmit(data, opts, sig) {
+    async doEnqueueCapture(unit, data, sig) {
       const id = 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
       const day = Vault.todayKey();
-
-      // 快照：把内容原样存下来。图片不存二进制，只存 URL（存二进制会把
-      // 存储撑爆；真正分析时再按需取那一张）。
-      const snapshot = {
-        platform: data.platform,
-        url: data.url,
-        account: data.account,
-        browserState: data.browserState,
-        // 帖子的稳定标识（X = status id）。用它把状态回写到页面上的按钮。
-        unitId: (opts.unitId || (data.focus && data.focus.unitId) || (data.post && data.post.unitId) || '') + '',
-        post: data.post ? JSON.parse(JSON.stringify(data.post)) : null,
-        comments: JSON.parse(JSON.stringify(data.comments || [])),
-        focus: data.focus ? JSON.parse(JSON.stringify(data.focus)) : null,
-        context: data.context ? JSON.parse(JSON.stringify(data.context)) : null,
-        // 深挖结果：引用链 + X 长文正文
-        quoteChain: JSON.parse(JSON.stringify(data.quoteChain || [])),
-        articles: JSON.parse(JSON.stringify(data.articles || [])),
-        isConversation: data.isConversation !== false
-      };
-
       const entry = {
         id: id,
         day: day,
         sig: sig,
-        kind: opts.kind || (data.focus && !data.focus.isRoot && !data.focus.isCard ? 'comment' : 'post'),
+        kind: (unit && !unit.isRoot && !unit.isCard ? 'comment' : 'post'),
         status: 'queued',
         error: '',
         createdAt: Date.now(),
         finishedAt: 0,
-        title: snapshot.titleOf || (snapshot.post && (snapshot.post.title || '')) || Text.cut(snapshot.post && snapshot.post.text || data.url, 50),
-        author: (snapshot.post && (snapshot.post.author || snapshot.post.handle)) || '',
-        snapshot: snapshot,
+        title: Text.cut((data.post && data.post.text) || '', 50),
+        author: (data.post && (data.post.author || data.post.handle)) || '',
+        snapshot: {
+          platform: data.platform, url: data.url, account: '', browserState: '',
+          unitId: data.unitId, post: data.post, comments: [], focus: null, context: null,
+          quoteChain: [], articles: [], isConversation: true
+        },
         analysis: '',
         images: []
       };
-      // 评论条目的标题用评论内容
-      if (entry.kind === 'comment' && snapshot.focus) {
-        entry.title = Text.cut(snapshot.focus.text || '', 50);
-        entry.author = snapshot.focus.author || '';
+      if (!Worker._capturing) {
+        Worker._capturing = new Set();
       }
-
+      Worker._capturing.add(id);
       Vault.put(entry);
       await Vault.enqueue(entry);
-      // 按钮立刻变成「排队中」
-      if (snapshot.unitId) {
-        Status.set(snapshot.unitId, 'queued', entry.id);
-        Marks.setState(snapshot.unitId, 'queued', entry.id);
+      if (data.unitId) {
+        Status.set(data.unitId, 'queued', id);
+        Marks.setState(data.unitId, 'queued', id);
       }
-      Vault.debugDump('after-submit');
-      Worker.pump();
       return entry;
+    },
+
+    /** 抓取完成：把真实快照写回条目，放行队列开始分析 */
+    async finalizeCapture(entryId, data, unitId) {
+      if (Worker._capturing) {
+        Worker._capturing.delete(entryId);
+      }
+      if (!Vault.find(entryId)) {
+        return;
+      }
+      const kind = (data.focus && !data.focus.isRoot && !data.focus.isCard) ? 'comment' : 'post';
+      const title = kind === 'comment' && data.focus
+        ? Text.cut(data.focus.text || '', 50)
+        : Text.cut((data.post && data.post.text) || '', 50);
+      const author = kind === 'comment' && data.focus
+        ? (data.focus.author || '')
+        : ((data.post && (data.post.author || data.post.handle)) || '');
+      const snapshot = {
+        platform: data.platform, url: data.url, account: data.account, browserState: data.browserState,
+        unitId: unitId || data.unitId || '',
+        post: data.post, comments: data.comments || [], focus: data.focus || null,
+        context: data.context || null, quoteChain: data.quoteChain || [], articles: data.articles || [],
+        isConversation: data.isConversation !== false
+      };
+      await Vault.update(entryId, { snapshot: snapshot, kind: kind, title: title, author: author, status: 'queued' });
+      if (snapshot.unitId) {
+        Status.set(snapshot.unitId, 'queued', entryId);
+        Marks.setState(snapshot.unitId, 'queued', entryId);
+      }
+      Worker.pump();
+    },
+
+    /** 抓取失败：条目置失败 */
+    async failCapture(entryId, error) {
+      if (Worker._capturing) {
+        Worker._capturing.delete(entryId);
+      }
+      const msg = (error && error.message) || String(error);
+      await Vault.update(entryId, { status: 'failed', error: msg, finishedAt: Date.now() });
+      const hit = Vault.find(entryId);
+      const uid = hit && hit.snapshot && hit.snapshot.unitId;
+      if (uid) {
+        Status.set(uid, 'failed', entryId);
+        Marks.setState(uid, 'failed', entryId);
+      }
     },
 
     /** 调度器：按并发上限启动队列里的 queued 任务；僵尸回收由 recover/sweep 负责 */
@@ -3620,7 +3649,8 @@
           break;
         }
         const e = q[i];
-        if (e.status === 'queued' && !Worker.active[e.id]) {
+        if (e.status === 'queued' && !Worker.active[e.id]
+          && !(Worker._capturing && Worker._capturing.has(e.id))) {
           Worker.startOne(e);
         }
       }
@@ -5166,12 +5196,9 @@
         return;
       }
 
-      // 还没分析过 → 立刻切到这条新帖并显示「正在读取/生成」，再抓快照开始分析
+      // 还没分析过 → 立刻建条目（图标 loading、目录出新条目、弹窗切过去），抓取放后台
       Marks.markActive(unit, btn);
-      UI.beginCapture(unit);
-      // 把 unit.id 一起传下去 —— 按钮的状态要靠它回写，
-      // 而 unit.el 是文章本身，从它身上反查不到按钮（按钮是它的子节点）。
-      UI.analyzeThis(unit.el, unit.id);
+      UI.analyzeThis(unit.el, unit.id, unit);
     },
 
     /** 高亮当前被选中的单元 */
@@ -5543,31 +5570,6 @@
       }
     },
 
-    /** 点新帖子：立刻切到它并显示读取/生成中，别停在上一条的结果上 */
-    beginCapture(unit) {
-      this.build();
-      if (this.root) {
-        this.root.style.display = 'flex';
-      }
-      this.currentEntryId = null;
-      this.switchTab('result');
-      const title = (unit && unit.data && unit.data.text) || '';
-      const out = this.el('out');
-      if (out) {
-        out.innerHTML = '<div class="apa-empty">'
-          + (title ? '正在分析：' + Text.escape(Text.cut(title, 60)) + '<br><br>' : '')
-          + '正在读取这条帖子的正文、评论与图片…<br>模型随后开始生成结果，请稍候。</div>';
-      }
-      const box = this.el('previewBox');
-      if (box) {
-        box.style.display = 'none';
-      }
-      this.renderFollowup(null);
-      this.setSub(title ? Text.cut(title, 60) : '');
-      this.setStatus('正在读取帖子与评论…');
-      this.renderToc();
-    },
-
     setStatus(text, kind) {
       const el = this.el('status');
       if (!el) {
@@ -5909,9 +5911,8 @@
      * 每次点击都要能立刻响应，而不是被上一次拦下。
      * 抓取很快，并发提交没有风险。
      */
-    async analyzeThis(focusEl, unitId) {
-      // 一条只分析一次：排队中 / 分析中 / 已完成都只打开结果，
-      // 不再抓快照、不再入队。失败的才允许重新来。
+    async analyzeThis(focusEl, unitId, unit) {
+      // 一条只分析一次：排队中 / 分析中 / 已完成都只打开结果
       if (unitId) {
         const st = Status.get(unitId);
         if (st && st.entryId && st.state !== 'failed') {
@@ -5919,19 +5920,31 @@
           return;
         }
       }
-      this.setStatus('正在抓取快照…');
+      // 立刻建条目并入队：图标、目录、弹窗瞬时响应
+      let entry;
       try {
-        const data = await Capture.run(focusEl, unitId);
-        const entry = await Worker.submit(data, { unitId: data.unitId });
-        this.toast('开始分析了，你接着逛');
-        this.setStatus('正在分析：' + Text.cut(entry.title || '', 30), 'ok');
-        // 立刻切过去看实时输出 ——
-        // 用户点了 ✦ 就该马上看到东西在跑，而不是一个空面板。
-        this.watchAnalysis(entry.id);
+        entry = await Worker.enqueueCapturing(unit || { data: null, id: unitId }, unitId);
       } catch (error) {
         Logger.error(error);
         this.toast('分析失败：' + error.message);
-        this.setStatus('分析失败：' + error.message, 'err');
+        return;
+      }
+      // 已存在同内容条目（去重命中的）→ 直接看
+      if (!(Worker._capturing && Worker._capturing.has(entry.id))) {
+        this.watchAnalysis(entry.id);
+        return;
+      }
+      // 切到这条新条目，显示「模型正在生成结果」
+      this.watchAnalysis(entry.id);
+      this.setStatus('正在读取帖子与评论…');
+      // 后台抓快照（评论/图片），完成后再放行分析；抓完不强行弹窗
+      try {
+        const data = await Capture.run(focusEl, unitId);
+        await Worker.finalizeCapture(entry.id, data, unitId || data.unitId);
+      } catch (error) {
+        Logger.error(error);
+        await Worker.failCapture(entry.id, error);
+        this.toast('抓取失败：' + error.message);
       }
     },
 
@@ -6053,6 +6066,10 @@
         if (cur.status === 'done' || cur.status === 'failed') {
           this.renderTerminal(cur, entryId);
           this.clearWatch();
+          return;
+        }
+        // 还在抓取（评论/图片）阶段，别当僵尸恢复
+        if (Worker._capturing && Worker._capturing.has(entryId)) {
           return;
         }
         // 本页没在跑、也不归别的存活标签页 → 僵尸，催一次恢复
