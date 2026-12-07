@@ -77,7 +77,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0712',
+    VERSION: '2026.12.0713',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 2,
@@ -4624,9 +4624,6 @@
     /* 分析结果=正文 + 评论，两块竖向排列；评论只属于当前这条分析 */
     #${PANEL_ID} .apa-followup{flex:none;display:flex;flex-direction:column;max-height:38%;
       border-top:1px solid var(--line);background:var(--bg-soft)}
-    #${PANEL_ID} .apa-followup-head{display:flex;align-items:center;gap:10px;padding:8px 16px 4px;
-      font-size:12px;color:var(--brand);font-weight:600}
-    #${PANEL_ID} .apa-followup-sub{font-size:11px;color:var(--fg-mute);font-weight:400}
     #${PANEL_ID} .apa-followup-list{flex:1;min-height:50px;overflow-y:auto;padding:8px 16px}
     #${PANEL_ID} .apa-fu-item{display:flex;gap:8px;margin-bottom:8px}
     #${PANEL_ID} .apa-fu-item.user{justify-content:flex-end}
@@ -5087,12 +5084,10 @@
           + '你接着逛就行 —— 结果出来会右上角提醒你，想看的时候随时点开。</div>',
         '      </div>',
         '      <div class="apa-followup" data-el="followup">',
-        '        <div class="apa-followup-head"><span>评论</span>'
-          + '<span class="apa-followup-sub">追问会带着原文和这份分析一起问模型</span></div>',
         '        <div class="apa-followup-list apa-scroll" data-el="followupList"></div>',
         '        <div class="apa-followup-input">',
         '          <textarea data-el="followupInput" rows="2" '
-          + 'placeholder="对这份分析有疑问？写下来，模型会结合原文回答"></textarea>',
+          + 'placeholder="对这份分析有疑问？写下来，会带着原文和这份分析一起问模型"></textarea>',
         '          <button type="button" data-act="followup-send">发送</button>',
         '        </div>',
         '      </div>',
