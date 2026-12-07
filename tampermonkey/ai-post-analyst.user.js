@@ -77,10 +77,10 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0715',
+    VERSION: '2026.12.0716',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
-    PROMPT_VERSION: 2,
+    PROMPT_VERSION: 3,
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -1058,8 +1058,6 @@
         }
         s[k] = v;
       });
-      Settings.migrateSystemPrompt(s);
-      Settings.migrateUserPromptPlaceholders(s);
       return s;
     },
 
@@ -1075,40 +1073,28 @@
       return oldParts.filter(p => text.indexOf(p) !== -1).length >= 2;
     },
 
-    /**
-     * 旧默认系统提示词升级：仍带「事实核查表 / 区分三类信息」硬性要求的旧默认，
-     * 换成新默认（去掉这些强制、不强制成表）。自定义过的系统提示词不动。
-     */
-    migrateSystemPrompt(s) {
-      const text = s.systemPrompt || '';
-      if (text.indexOf('必须逐条列入「事实核查表」') === -1 && text.indexOf('区分三类信息') === -1) {
-        return;
-      }
-      s.systemPrompt = CONFIG.PROMPT.system;
-      Settings.kv().write('systemPrompt', s.systemPrompt);
-    },
-
-    /** 用户提示词统一成简短文案：仍带 {{...}} 占位符或旧版内联说明的，换成新版 */
-    migrateUserPromptPlaceholders(s) {
-      const text = s.userPrompt || '';
-      const legacy = text.indexOf('{{') !== -1 || text.indexOf('一句话说清这条帖子') !== -1;
-      if (!legacy) {
-        return;
-      }
-      s.userPrompt = CONFIG.PROMPT.user;
-      Settings.kv().write('userPrompt', s.userPrompt);
-    },
-
-    /**
-     * 是否存在可用的新版默认提示词。
-     * 仅当用户仍停留在旧默认（没自定义过）时为真；自定义过不打扰。
-     * 只检测、不改存储；采不采用由用户在设置里预览后自行决定。
-     */
-    promptUpdateAvailable() {
-      if (!Settings.isOldDefaultUserPrompt(Settings.load().userPrompt)) {
+    /** 判断是否旧版内置提示词（含占位符或旧默认特征），用于提示用户是否更新 */
+    isLegacyPrompt(text) {
+      if (!text) {
         return false;
       }
-      if (Settings.isOldDefaultUserPrompt(CONFIG.PROMPT.user)) {
+      if (text.indexOf('{{') !== -1 || Settings.isOldDefaultUserPrompt(text)) {
+        return true;
+      }
+      return text.indexOf('事实核查表') !== -1
+        || text.indexOf('区分三类信息') !== -1
+        || text.indexOf('一句话说清这条帖子') !== -1;
+    },
+
+    /**
+     * 是否存在可用的新版内置提示词（系统或用户任一）。
+     * 只检测、绝不改动存储；是否采用由用户预览后自行决定。
+     */
+    promptUpdateAvailable() {
+      const s = Settings.load();
+      const sysOld = Settings.isLegacyPrompt(s.systemPrompt) && s.systemPrompt !== CONFIG.PROMPT.system;
+      const userOld = Settings.isLegacyPrompt(s.userPrompt) && s.userPrompt !== CONFIG.PROMPT.user;
+      if (!sysOld && !userOld) {
         return false;
       }
       return (Number(Settings.kv().read('promptUpdateDismissed', 0)) || 0) < CONFIG.PROMPT_VERSION;
@@ -6222,11 +6208,16 @@
       if (!Settings.promptUpdateAvailable()) {
         return;
       }
+      const s = Settings.load();
+      const sysOld = Settings.isLegacyPrompt(s.systemPrompt) && s.systemPrompt !== CONFIG.PROMPT.system;
+      const userOld = Settings.isLegacyPrompt(s.userPrompt) && s.userPrompt !== CONFIG.PROMPT.user;
+      const which = [];
+      if (sysOld) { which.push('系统提示词'); }
+      if (userOld) { which.push('用户提示词'); }
       host.innerHTML = [
         '<div class="apa-prompt-update">',
-        '  <div class="apa-prompt-update-title">默认提示词有新版可用</div>',
-        '  <div class="apa-prompt-update-body">你当前用的仍是旧版默认（含「内容总结 / 事实核查表」等）。'
-          + '新版更精简：一句话结论 / 风险与盲区 / 行动建议。是否采用由你决定，不会自动替换。</div>',
+        '  <div class="apa-prompt-update-title">内置提示词有更新</div>',
+        '  <div class="apa-prompt-update-body">你当前的' + which.join('、') + '还是旧版本。是否采用新版？不会自动替换，点「采用新版」后还需点「保存」。</div>',
         '  <div class="apa-prompt-update-actions">',
         '    <button type="button" data-act="prompt-view">查看新版</button>',
         '    <button type="button" data-act="prompt-adopt" class="primary">采用新版</button>',
@@ -6240,18 +6231,25 @@
         const showing = preview.style.display === 'block';
         if (showing) {
           preview.style.display = 'none';
-        } else {
-          preview.textContent = CONFIG.PROMPT.user;
-          preview.style.display = 'block';
+          return;
         }
+        const parts = [];
+        if (sysOld) { parts.push('【系统提示词 · 新版】\n' + CONFIG.PROMPT.system); }
+        if (userOld) { parts.push('【用户提示词 · 新版】\n' + CONFIG.PROMPT.user); }
+        preview.textContent = parts.join('\n\n');
+        preview.style.display = 'block';
       });
       DOM.on(host.querySelector('[data-act="prompt-adopt"]'), 'click', () => {
-        const ta = box.querySelector('[data-set="userPrompt"]');
-        if (ta) {
-          ta.value = CONFIG.PROMPT.user;
-          this.fitTextareas(box);
+        if (sysOld) {
+          const ta = box.querySelector('[data-set="systemPrompt"]');
+          if (ta) { ta.value = CONFIG.PROMPT.system; }
         }
-        host.innerHTML = '<div class="apa-prompt-update-body">已填入新版默认，点下方「保存」生效。</div>';
+        if (userOld) {
+          const ta = box.querySelector('[data-set="userPrompt"]');
+          if (ta) { ta.value = CONFIG.PROMPT.user; }
+        }
+        this.fitTextareas(box);
+        host.innerHTML = '<div class="apa-prompt-update-body">已填入新版，点下方「保存」生效（不保存则不改变）。</div>';
       });
       DOM.on(host.querySelector('[data-act="prompt-dismiss"]'), 'click', () => {
         Settings.dismissPromptUpdate();
