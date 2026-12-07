@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0720
+// @version      2026.12.0721
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0720',
+    VERSION: '2026.12.0721',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -5207,9 +5207,9 @@
         return;
       }
 
-      // 还没分析过 → 抓快照，开始分析
+      // 还没分析过 → 立刻切到这条新帖并显示「正在读取/生成」，再抓快照开始分析
       Marks.markActive(unit, btn);
-      UI.open();
+      UI.beginCapture(unit);
       // 把 unit.id 一起传下去 —— 按钮的状态要靠它回写，
       // 而 unit.el 是文章本身，从它身上反查不到按钮（按钮是它的子节点）。
       UI.analyzeThis(unit.el, unit.id);
@@ -5582,6 +5582,31 @@
       }
     },
 
+    /** 点新帖子：立刻切到它并显示读取/生成中，别停在上一条的结果上 */
+    beginCapture(unit) {
+      this.build();
+      if (this.root) {
+        this.root.style.display = 'flex';
+      }
+      this.currentEntryId = null;
+      this.switchTab('result');
+      const title = (unit && unit.data && unit.data.text) || '';
+      const out = this.el('out');
+      if (out) {
+        out.innerHTML = '<div class="apa-empty">'
+          + (title ? '正在分析：' + Text.escape(Text.cut(title, 60)) + '<br><br>' : '')
+          + '正在读取这条帖子的正文、评论与图片…<br>模型随后开始生成结果，请稍候。</div>';
+      }
+      const box = this.el('previewBox');
+      if (box) {
+        box.style.display = 'none';
+      }
+      this.renderFollowup(null);
+      this.setSub(title ? Text.cut(title, 60) : '');
+      this.setStatus('正在读取帖子与评论…');
+      this.renderToc();
+    },
+
     setStatus(text, kind) {
       const el = this.el('status');
       if (!el) {
@@ -5655,7 +5680,6 @@
           lines.push('<div class="apa-toc-text">' + Text.escape(e.title || '(无标题)') + '</div>');
           lines.push('<div class="apa-toc-meta">');
           lines.push('<span>@' + Text.escape(e.author || '未知') + '</span>');
-          lines.push('<span>' + (e.kind === 'comment' ? '评论' : '帖子') + '</span>');
           if (stateLabel) {
             lines.push('<span class="apa-toc-badge state-' + e.status + '">' + stateLabel + '</span>');
           }
