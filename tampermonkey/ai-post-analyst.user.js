@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0730
+// @version      2026.12.0731
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -6137,7 +6137,7 @@
         return;
       }
       const msgs = PromptBuilder.build(data);
-      const text = msgs.map(m => '[' + (m.role === 'system' ? '系统提示词' : '用户提示词') + ']\n' + m.content).join('\n\n' + '-'.repeat(40) + '\n\n');
+      const text = msgs.map(m => m.content).join('\n\n' + '-'.repeat(40) + '\n\n');
       const media = (data.post && data.post.media) || [];
       let html = '';
       if (media.length) {
