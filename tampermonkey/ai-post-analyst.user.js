@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0658
+// @version      2026.12.0719
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、对抗式复核、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -17,6 +17,10 @@
 // @connect      127.0.0.1
 // @connect      localhost
 // @connect      cdn.syndication.twimg.com
+// @connect      pbs.twimg.com
+// @connect      *.twimg.com
+// @connect      *.xhscdn.com
+// @connect      *
 // @run-at       document-idle
 // @noframes
 // @homepageURL  https://github.com/gpboyer2/ai-post-analyst
@@ -77,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0718',
+    VERSION: '2026.12.0719',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -3843,8 +3847,7 @@
         lines.push('话题标签：' + post.tags.join('、'));
       }
       if (post.media && post.media.length) {
-        lines.push('媒体：' + post.media.map(m => (m.type === 'video' ? '视频' : '图片')).join('、')
-          + '（图片/视频内容本身不在文本里，仅作存在性提示）');
+        lines.push('媒体：' + post.media.map(m => (m.type === 'video' ? '视频' : '图片')).join('、'));
       }
       if (post.quote && post.quote.text) {
         lines.push('被引用的原帖：\n  ' + Text.clip(post.quote.text, 1500));
