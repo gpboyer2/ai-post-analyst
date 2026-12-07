@@ -77,7 +77,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0713',
+    VERSION: '2026.12.0714',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 2,
@@ -167,7 +167,11 @@
       ].join('\n'),
 
       user: [
-        '输出： 结论、风险与盲区、其他'
+        '### 结论',
+        '一句话说清这条帖子（或某条评论）到底是什么主张、值不值得信。',
+        '',
+        '### 风险与盲区',
+        '信息缺口在哪、被忽略的前提是什么、哪些结论不能从中推出；可核查的说法说明页内是否给出了证据。'
       ].join('\n'),
 
       verify: [
@@ -1059,6 +1063,7 @@
         s[k] = v;
       });
       Settings.migrateSystemPrompt(s);
+      Settings.migrateUserPromptPlaceholders(s);
       return s;
     },
 
@@ -1085,6 +1090,15 @@
       }
       s.systemPrompt = CONFIG.PROMPT.system;
       Settings.kv().write('systemPrompt', s.systemPrompt);
+    },
+
+    /** 用户提示词不再用占位符：仍含 {{...}} 的旧模板换成新版（内容由脚本自动注入） */
+    migrateUserPromptPlaceholders(s) {
+      if (!s.userPrompt || s.userPrompt.indexOf('{{') === -1) {
+        return;
+      }
+      s.userPrompt = CONFIG.PROMPT.user;
+      Settings.kv().write('userPrompt', s.userPrompt);
     },
 
     /**
@@ -5985,8 +5999,7 @@
         '    <textarea data-set="systemPrompt" style="min-height:200px">' + Text.escape(s.systemPrompt) + '</textarea></div>',
         '  <div class="apa-field"><label>用户提示词</label>',
         '    <textarea data-set="userPrompt" style="min-height:280px">' + Text.escape(s.userPrompt) + '</textarea>',
-        '    <div class="hint">帖子原文、评论区、链接、浏览状态由脚本自动带入；这里只需写指令和输出格式。'
-        + '保留 {{post}} 等占位符则按你排的位置插入，删掉就自动附在消息最前面。</div></div>',
+        '    <div class="hint">帖子原文、评论区、链接、浏览状态由脚本自动带入；这里只写指令和输出格式，不用写占位符。</div></div>',
         '</div>',
         '</div>',
         '<div class="apa-set-foot">',
