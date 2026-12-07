@@ -39,8 +39,7 @@
  * 与它的差异：它「把帖子存下来」，本脚本「当场把帖子读给 AI 听」。
  *
  * 数据不出本机：请求打本机 magpie 网关（127.0.0.1:3430），不上传 Cookie；
- * 身份线索只传当前登录账号的 handle。结果里强制带事实核查表
- * （主张 / 页内证据 / 判定 / 待核验动作），另有「对抗式复核」让模型扮演反方。
+ * 身份线索只传当前登录账号的 handle。可核查的说法按四档判定，另有「对抗式复核」让模型扮演反方。
  */
 
 (function () {
@@ -78,7 +77,10 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0658',
+    VERSION: '2026.12.0710',
+    // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
+    // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
+    PROMPT_VERSION: 2,
     DEBUG: false,
 
     // ---- 本机 AI 网关（magpie，OpenAI 兼容）----
@@ -100,12 +102,10 @@
     },
 
     // ---- 抓取上限 ----
-    MAX_COMMENTS: 80,
     /** 同时分析几条。用户逛着帖可能一口气点三四条，不该排队等 */
-    MAX_CONCURRENT: 3,        // 送进 prompt 的评论条数上限
+    MAX_CONCURRENT: 3,        // 同时跑几个
     MAX_COMMENT_CHARS: 600,   // 单条评论最多多少字
     MAX_POST_CHARS: 12000,    // 主帖正文最多多少字
-    AUTO_SCROLL_COMMENTS: 3, // 自动下滚几次以加载更多评论
 
     // ---- 图片 ----
     // 图片要真正送给模型看：拉成 data: URL 放进 image_url 块。
@@ -160,13 +160,13 @@
     // ---- 提示词（用户可改，写进设置里）----
     PROMPT: {
       system: [
-        '你是一名严谨的社交媒体帖子分析师，服务对象是一个每天刷大量帖子、需要快速判断「这条值不值得信、值不值得跟」的人。',
+        '你是一名严谨的社交媒体帖子分析师。用户想知道这个帖子讲了些什么？验证一下这个帖子和这个帖子的评论区所说的内容。',
         '',
         '工作要求：',
         '1. 只依据我给你的「帖子内容」和「评论区内容」作判断，不要引入你记忆里的其它信息来补充事实。',
         '2. 区分三类信息：作者自己说的（主张）、评论区里的（他人反应）、你推断的（推断）。三者不可混为一谈。',
         '3. 评论区不是真理。多数人会附和，少数人会反驳——请同时报告共识与分歧，注明分歧的强度。',
-        '4. 涉及数字、时间、因果、收益、预测、名人言论等可核查的陈述时，必须逐条列入「事实核查表」，并明确指出页内是否给出了证据。',
+        '4. 涉及数字、时间、因果、收益、预测、名人言论等可核查的陈述时，必须在「风险与盲区」里逐条列出，并明确指出页内是否给出了证据。',
         '5. 页内没有证据不等于陈述为假。判定用「页内已证实 / 页内无证据 / 与页内信息矛盾 / 无法判断」四档，不要编造结论。',
         '6. 若作者在推销（课程、群、信号、代投、带单），或评论区有托儿迹象、诱导私域导流，必须点名指出。',
         '7. 若帖子有明显反讽、玩笑、钓鱼、引用他人内容等语境线索，先识别语境再评价，不要被表面文本带偏。',
@@ -195,33 +195,11 @@
         '### 一句话结论',
         '{{conclusionHint}}',
         '',
-        '### 内容总结',
-        '{{summaryHint}}',
-        '',
-        '{{insightTitle}}',
-        '- **主流反应**：观众普遍怎么想',
-        '- **有价值的反对意见**：具体是谁、说了什么、有什么依据',
-        '- **可疑信号**：刷屏话术、无依据断言、导流、托儿迹象等',
-        '- **情绪与分歧强度**：用一句话概括',
-        '',
-        '### 引用链接核查',
-        '{{linksHint}}',
-        '',
-        '### 事实核查表',
-        '用 Markdown 表格，一行一条可核查陈述：',
-        '',
-        '| # | 陈述 | 页内证据 | 判定 | 建议核验动作 |',
-        '|---|------|----------|------|--------------|',
-        '',
-        '判定取值只能是：页内已证实 / 页内无证据 / 与页内信息矛盾 / 无法判断。',
-        '「建议核验动作」写具体怎么查（找哪个原始出处、搜什么关键词、去哪个页面）。',
-        '若整条帖子没有可核查的硬陈述，写一行「本帖无可核查的硬陈述，仅为主观观点/情绪表达」并保留表格。',
-        '',
         '### 风险与盲区',
         '{{riskHint}}',
         '',
         '### 给我的行动建议',
-        '2-4 条，具体可执行。'
+        '4 条以内，要求具体、可执行。'
       ].join('\n'),
 
       verify: [
@@ -981,6 +959,20 @@
       }));
     },
 
+    /** 删除一条：从按天库与队列里一起去掉，返回是否删掉 */
+    remove(id) {
+      return Vault._serial(() => {
+        const hit = Vault.find(id);
+        if (!hit) {
+          return false;
+        }
+        const day = hit.day || Vault.todayKey();
+        Store.set(Vault.DAY_KEY + day, Vault.day(day).filter(e => e.id !== id));
+        Vault.setQueue(Vault.queue().filter(e => e.id !== id));
+        return true;
+      });
+    },
+
     /**
      * 把内部状态摊到页面上一个隐藏节点里。
      * 油猴脚本跑在沙箱里，页面上的 JS 读不到它的变量 ——
@@ -1065,14 +1057,12 @@
       reasoningEffort: CONFIG.GATEWAY.reasoningEffort,
       systemPrompt: CONFIG.PROMPT.system,
       userPrompt: CONFIG.PROMPT.user,
-      maxComments: CONFIG.MAX_COMMENTS,
-      autoScroll: CONFIG.AUTO_SCROLL_COMMENTS,
       notifyEnabled: true,
       activePreset: 'builtin-factcheck',
       concurrency: CONFIG.MAX_CONCURRENT
     },
     // 数值型设置：读出来要转成数字，否则字符串会进 prompt 与计算
-    NUMERIC: ['maxTokens', 'maxComments', 'autoScroll', 'concurrency'],
+    NUMERIC: ['maxTokens', 'concurrency'],
 
     /** 键值仓储（与 Presets / Status 同一套读写） */
     _kv: null,
@@ -1101,6 +1091,38 @@
         s[k] = v;
       });
       return s;
+    },
+
+    /**
+     * 判断一段用户提示词是不是「简化输出结构前的旧默认」。
+     * 仅用于检测「是否还停留在旧默认」。
+     */
+    isOldDefaultUserPrompt(text) {
+      if (!text || text.indexOf('{{riskHint}}') === -1) {
+        return false;
+      }
+      const oldParts = ['### 内容总结', '### 事实核查表', '### 引用链接核查'];
+      return oldParts.filter(p => text.indexOf(p) !== -1).length >= 2;
+    },
+
+    /**
+     * 是否存在可用的新版默认提示词。
+     * 仅当用户仍停留在旧默认（没自定义过）时为真；自定义过不打扰。
+     * 只检测、不改存储；采不采用由用户在设置里预览后自行决定。
+     */
+    promptUpdateAvailable() {
+      if (!Settings.isOldDefaultUserPrompt(Settings.load().userPrompt)) {
+        return false;
+      }
+      if (Settings.isOldDefaultUserPrompt(CONFIG.PROMPT.user)) {
+        return false;
+      }
+      return (Number(Settings.kv().read('promptUpdateDismissed', 0)) || 0) < CONFIG.PROMPT_VERSION;
+    },
+
+    /** 用户选择「保持现状」：记下已忽略到的版本号，之后不再提示 */
+    dismissPromptUpdate() {
+      Settings.kv().write('promptUpdateDismissed', CONFIG.PROMPT_VERSION);
     },
 
     save(patch) {
@@ -2773,47 +2795,25 @@
      *   滚整页会把推荐流也拉出来（按钮数量暴涨、还抓错东西）。
      *   所以 X 要滚评论区那个容器，不是页面。
      */
-    async scrollForComments(rounds) {
-      const times = Number(rounds) || 0;
-      if (times <= 0) {
-        return;
-      }
+    async scrollForComments() {
       const y0 = window.scrollY;
+      const STALL_ROUNDS = 6;   // 连续这么多轮评论数不再增加，就认为全部加载完
+      const HARD_CAP = 600;     // 防病态页面死循环的兜底，正常远到不了
+      const sleep = ms => Utils.delay(ms);
+      // 只数评论节点，不看页面高度 —— 底部推荐流会无限加载，但评论数会先稳定
+      const count = () => document.querySelectorAll('.comment-item, .comment, .reply').length;
 
-      // X：找评论区自己的滚动容器
-      let scroller = null;
-      if (PLATFORM === 'x') {
-        const cands = [
-          'div[aria-label*="Post timeline"]',
-          '[data-testid="conversationView"] div[style*="overflow"]',
-          'article ~ div [style*="overflow-y"]'
-        ];
-        for (const sel of cands) {
-          const el = document.querySelector(sel);
-          if (el && el.scrollHeight > el.clientHeight + 40) {
-            scroller = el;
-            break;
-          }
-        }
+      let lastCount = count();
+      let stall = 0;
+      for (let i = 0; i < HARD_CAP && stall < STALL_ROUNDS; i++) {
+        window.scrollBy(0, Math.max(600, Math.floor(window.innerHeight * 0.9)));
+        await sleep(1200);
+        const c = count();
+        stall = c > lastCount ? 0 : stall + 1;
+        lastCount = c;
       }
-
-      if (scroller) {
-        // 滚容器：不影响页面，也不会触发推荐流加载
-        const step = Math.max(400, Math.floor(scroller.clientHeight * 0.9));
-        for (let i = 0; i < times; i++) {
-          scroller.scrollTop += step;
-          await new Promise(resolve => setTimeout(resolve, 1000));
-        }
-        scroller.scrollTop = 0;
-      } else {
-        // 滚页面（小红书 / 找不到容器时）
-        for (let i = 0; i < times; i++) {
-          window.scrollBy(0, Math.max(600, Math.floor(window.innerHeight * 0.9)));
-          await new Promise(resolve => setTimeout(resolve, 1200));
-        }
-        window.scrollTo(0, y0);
-      }
-      await new Promise(resolve => setTimeout(resolve, 400));
+      window.scrollTo(0, y0);
+      await sleep(400);
     },
 
     /**
@@ -2823,18 +2823,16 @@
      */
     async run(focusEl, unitId) {
       const adapter = Adapter.get();
-      const settings = Settings.load();
-      // 只有「要下滚」时才需要互斥 —— 下滚是全局副作用，
-      // 两个同时滚会互相把页面滚回去，抓到错的东西。
-      // X 的评论是渲染好的（一次就给全），不滚，所以不加锁、真正并发。
-      const needScroll = !!settings.autoScroll && PLATFORM === 'xhs';
+      // 下滚是全局副作用，两条同时滚会互相把页面滚回去、抓错内容，所以要互斥。
+      // 小红书评论是懒加载，滚到评论数不再增加为止（不限次数）；X 的评论由解析器整批取，不滚页面（避免拉出推荐流）。
+      const needScroll = PLATFORM === 'xhs';
       const release = needScroll ? await Capture.lock() : null;
       try {
         if (needScroll) {
-          await this.scrollForComments(settings.autoScroll);
+          await this.scrollForComments();
         }
         const parsed = adapter.parse(focusEl);
-        const comments = (parsed.comments || []).slice(0, settings.maxComments);
+        const comments = parsed.comments || [];
         // 深挖：引用链挖到底 + X 长文正文取回。
         // 只在详情页（有主帖 id）时做，时间线上没有可挖的引用链。
         const deep = await this.deepen(parsed, focusEl);
@@ -3115,6 +3113,16 @@
       }).then(() => Status.all()[unitId]);
     },
 
+    /** 清掉某个单元的状态（删除分析后恢复为「未分析」） */
+    clear(unitId) {
+      if (!unitId) {
+        return null;
+      }
+      return Status.kv().update(Status.KEY, map => {
+        delete map[unitId];
+      });
+    },
+
   };
 
   // ==================================================================
@@ -3144,6 +3152,91 @@
      * 谁在看这条就实时收到思考链与正文增量。
      */
     listeners: {},
+
+    /** 执行器身份：同一标签页内保持不变（sessionStorage），用于判定任务归属 */
+    TAB_ID: (function () {
+      try {
+        const k = 'apa_tab_id';
+        let v = sessionStorage.getItem(k);
+        if (!v) {
+          v = 'tab_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+          sessionStorage.setItem(k, v);
+        }
+        return v;
+      } catch (e) {
+        return 'tab_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      }
+    })(),
+    LEASE_TTL: 15000,   // running 记录的租约有效期（毫秒）
+    HEARTBEAT_MS: 5000, // 心跳间隔（毫秒）
+    _timers: null,
+
+    /** running 记录是否由另一个仍存活的标签页持有（是则本页不抢） */
+    ownedElsewhere(entry) {
+      return !!(entry && entry.status === 'running' && entry.leaseOwner
+        && entry.leaseOwner !== Worker.TAB_ID && entry.leaseAt
+        && (Date.now() - entry.leaseAt) < Worker.LEASE_TTL);
+    },
+
+    /** 是否为可回收的僵尸 running：本页无执行者，且非别的存活标签页持有 */
+    isStaleRunning(entry) {
+      if (!entry || entry.status !== 'running' || Worker.active[entry.id]) {
+        return false;
+      }
+      if (!entry.leaseOwner || entry.leaseOwner === Worker.TAB_ID) {
+        return true;
+      }
+      return !(entry.leaseAt && (Date.now() - entry.leaseAt) < Worker.LEASE_TTL);
+    },
+
+    /** 把僵尸 running 退回 queued（保留快照，可原地重跑），返回回收条数 */
+    async reclaimStale() {
+      const stale = Vault.queue().filter(e => Worker.isStaleRunning(e));
+      if (!stale.length) {
+        return 0;
+      }
+      Logger.warn('回收僵尸任务：', stale.map(e => e.id).join(', '));
+      for (const e of stale) {
+        await Vault.update(e.id, {
+          status: 'queued',
+          error: '页面刷新/关闭导致任务中断，已重新排队',
+          leaseOwner: '',
+          leaseAt: 0
+        });
+      }
+      return stale.length;
+    },
+
+    /** 启动恢复：先对齐遗留状态，再启动队列（页面加载时调用一次） */
+    async recover() {
+      await Worker.reclaimStale();
+      Worker.pump();
+    },
+
+    /** 周期看护：接管执行者已死的 running，并继续推进队列 */
+    async sweep() {
+      if (await Worker.reclaimStale()) {
+        Worker.pump();
+      }
+    },
+
+    /** 续租：刷新本页在跑任务的心跳，供其他标签页判断本页存活 */
+    heartbeat() {
+      Object.keys(Worker.active).forEach(id => {
+        Vault.update(id, { leaseOwner: Worker.TAB_ID, leaseAt: Date.now() });
+      });
+    },
+
+    /** 启动心跳与周期看护（幂等，重复调用不叠加定时器） */
+    startWatchdog() {
+      if (Worker._timers) {
+        return;
+      }
+      Worker._timers = {
+        heartbeat: setInterval(() => Worker.heartbeat(), Worker.HEARTBEAT_MS),
+        sweep: setInterval(() => Worker.sweep(), Worker.LEASE_TTL)
+      };
+    },
 
     /** 订阅某条分析的实时输出，返回取消订阅的函数 */
     listen(entryId, fn) {
@@ -3232,19 +3325,8 @@
       return entry;
     },
 
-    /**
-     * 调度器：能同时跑几个就跑几个。
-     *
-     * 用户逛着帖，看到想分析的就点一下 —— 一次点三四条很常见。
-     * 所以这里**不是排队等**，而是**并发跑**：
-     * 每来一条就起一个任务，最多同时 CONFIG.MAX_CONCURRENT 个。
-     *
-     * 先清僵死：如果有条目卡在 running（上次页面没关干净、
-     * 或上一轮超时没释放），把它放回 queued，否则它会永远占着位置，
-     * 让后面的条目一直排不上。
-     */
+    /** 调度器：按并发上限启动队列里的 queued 任务；僵尸回收由 recover/sweep 负责 */
     pump() {
-      Worker.requeueStuck();
       const limit = Math.max(1, Number(Settings.load().concurrency) || CONFIG.MAX_CONCURRENT);
       // ⚠️ 用队列快照遍历，不要用 while + nextQueued()：
       // Vault.update 是异步的，此刻 status 还没变 running，
@@ -3264,7 +3346,12 @@
     /** 起一个分析任务 */
     startOne(next) {
       Worker.active[next.id] = { startedAt: Date.now() };
-      Vault.update(next.id, { status: 'running', startedAt: Date.now() });
+      Vault.update(next.id, {
+        status: 'running',
+        startedAt: Date.now(),
+        leaseOwner: Worker.TAB_ID,
+        leaseAt: Date.now()
+      });
       // 按钮变成「分析中」
       const runUnitId = next.snapshot && next.snapshot.unitId;
       if (runUnitId) {
@@ -3279,7 +3366,9 @@
             analysis: result.analysis || '',
             images: result.images || [],
             finishedAt: Date.now(),
-            error: ''
+            error: '',
+            leaseOwner: '',
+            leaseAt: 0
           });
           Vault.debugDump('after-done');
           // 按钮变成「已分析」
@@ -3296,7 +3385,9 @@
           Vault.update(next.id, {
             status: 'failed',
             error: error.message,
-            finishedAt: Date.now()
+            finishedAt: Date.now(),
+            leaseOwner: '',
+            leaseAt: 0
           });
           // 按钮变成「失败」
           const failUnitId = next.snapshot && next.snapshot.unitId;
@@ -3373,38 +3464,9 @@
             clearTimeout(timer);
             Worker.broadcast(entryId, 'error', { error: err });
             reject(err);
-          }
+          },
+          ch => Worker.broadcast(entryId, 'channel', { channel: ch })
         );
-      });
-    },
-
-    /**
-     * 把僵死在 running 的条目放回队列。
-     * 判定：标记 running 超过 2 倍超时时间还没结果 = 僵死。
-     */
-    requeueStuck() {
-      const q = Vault.queue();
-      const stuck = [];
-      q.forEach(e => {
-        if (e.status === 'running' && e.startedAt && (Date.now() - e.startedAt) > CONFIG.GATEWAY.timeout * 2) {
-          stuck.push(e.id);
-        }
-      });
-      if (!stuck.length) {
-        return;
-      }
-      Logger.warn('清理僵死的 running 条目：', stuck.join(', '));
-      stuck.forEach(id => {
-        const hit = Vault.find(id);
-        if (hit) {
-          Vault.update(id, { status: 'queued', error: '上次分析中断，已重新排队' });
-        }
-        const i = Vault.queue().findIndex(e => e.id === id);
-        if (i !== -1) {
-          const lq = Vault.queue();
-          lq[i] = Object.assign({}, lq[i], { status: 'queued' });
-          Vault.setQueue(lq);
-        }
       });
     },
 
@@ -3426,6 +3488,25 @@
         Marks.setState(uid, 'queued', id);
       }
       Worker.pump();
+    },
+
+    /** 重新分析一条：用已存快照重跑；正在跑的直接忽略，返回是否已排队 */
+    async rerun(id) {
+      if (!Vault.find(id) || Worker.active[id]) {
+        return false;
+      }
+      await Vault.update(id, { status: 'queued', error: '', finishedAt: 0, leaseOwner: '', leaseAt: 0 });
+      if (!Vault.queue().find(e => e.id === id)) {
+        await Vault.enqueue(Vault.find(id));
+      }
+      const hit = Vault.find(id);
+      const uid = hit && hit.snapshot && hit.snapshot.unitId;
+      if (uid) {
+        Status.set(uid, 'queued', id);
+        Marks.setState(uid, 'queued', id);
+      }
+      Worker.pump();
+      return true;
     },
 
   };
@@ -3792,7 +3873,12 @@
         summaryHint: hints.summaryHint,
         riskHint: hints.riskHint
       };
-      const text = this.render(settings.userPrompt, vars);
+      const text0 = this.render(settings.userPrompt, vars);
+      // 用户把内容占位符删了（只写指令/输出格式）时，自动把内容块前置，
+      // 保证帖子原文、评论区、链接、浏览状态一定会送到模型，不依赖占位符。
+      const text = /\{\{\s*(post|comments|focusContext)\s*\}\}/.test(settings.userPrompt || '')
+        ? text0
+        : (this.contentBlock(data) + '\n\n' + text0);
       const imageBlocks = this.imageBlock(images);
       const userContent = imageBlocks.length
         ? [{ type: 'text', text: text }].concat(imageBlocks)
@@ -3801,6 +3887,28 @@
         { role: 'system', content: settings.systemPrompt },
         { role: 'user', content: userContent }
       ];
+    },
+
+    /** 把浏览状态、帖子正文、焦点上下文、评论区拼成一段完整内容块 */
+    contentBlock(data) {
+      const lines = [];
+      lines.push('## 当前浏览状态');
+      lines.push('- 页面平台：' + (data.platform || ''));
+      lines.push('- 页面地址：' + (data.url || ''));
+      lines.push('- 当前登录账号：' + (data.account || ''));
+      lines.push('- 浏览状态：' + (data.browserState || ''));
+      lines.push('');
+      lines.push('## 帖子内容');
+      lines.push(this.postBlock(data));
+      const ctxBlock = this.contextBlock(data);
+      if (ctxBlock) {
+        lines.push('');
+        lines.push(ctxBlock);
+      }
+      lines.push('');
+      lines.push('## 评论区内容（' + ((data.comments || []).length) + ' 条）');
+      lines.push(this.commentBlock(data.comments));
+      return lines.join('\n');
     },
 
     /** 组装「对抗式复核」的 messages（带上第一份分析作为上下文） */
@@ -3898,23 +4006,27 @@
     },
 
     /**
-     * 请求通道：两条都能把 OpenAI SSE 流喂给同一个解析器。
-     *
-     *   gm    —— GM_xmlhttpRequest。油猴环境的主力通道：
-     *            由扩展后台发请求，不受页面 CORS 与 https→http 混合内容限制。
-     *   fetch —— 页面自身的 fetch。手动注入调试、或 GM 不可用时用；
-     *            但会被 magpie 的 CORS 挡下，除非该站点在 magpie 的网页白名单里。
-     *
-     * 选通道的规矩：优先 GM；GM 报错时自动退回 fetch 再试一次，
-     * 两条都不成才把错误抛给上层。
+     * 请求通道，两条都把 OpenAI SSE 喂给同一个解析器。
+     *   fetch —— 页面原生 fetch + ReadableStream：真正逐块流式（需网关密钥 + 站点在 CORS 白名单）。
+     *   gm    —— GM_xmlhttpRequest：无需密钥，但整段缓冲、不流式。
+     * 选通道：优先 fetch（要流式）；失败再退回 gm（可用但整段）。
      */
     channels() {
       const list = [];
+      if (typeof fetch === 'function') {
+        list.push('fetch');
+      }
       if (typeof GM_xmlhttpRequest === 'function') {
         list.push('gm');
       }
-      list.push('fetch');
       return list;
+    },
+
+    /** 某条通道对应的状态提示（fetch 是流式，gm 是整段） */
+    statusText(channel) {
+      return channel === 'fetch'
+        ? '正在流式接收…'
+        : '整段生成中…（此通道不流式，完成后一次性显示）';
     },
 
     /** 底层非流式请求（探网关用） */
@@ -3995,7 +4107,7 @@
      * 流式对话。onDelta(delta, full, reasoning) 逐段回调。
      * magpie 网关返回的是标准 OpenAI SSE。
      */
-    stream(messages, onDelta, onDone, onError) {
+    stream(messages, onDelta, onDone, onError, onChannel) {
       const settings = Settings.load();
       const base = (settings.gatewayBase || CONFIG.GATEWAY.base).replace(/\/+$/, '');
       const url = base + '/v1/chat/completions';
@@ -4024,6 +4136,9 @@
       /** 在一条通道上跑完整个流；失败就换下一条通道重试 */
       const runChannel = () => {
         const channel = attempts[current];
+        if (onChannel) {
+          try { onChannel(channel); } catch (e) { /* 忽略 */ }
+        }
         const state = {
           full: '',
           reasoning: '',
@@ -4157,6 +4272,8 @@
         // 注意：页面里的 fetch 会被 magpie 的 CORS 挡下（除非该站点在白名单里），
         // 所以这里的失败提示要说清原因，别让用户以为是"AI 挂了"。
         const ctrl = new AbortController();
+        // fetch 通道没有内建超时，这里自己兜一个；否则请求静默挂起会永远停在「思考中」
+        const kill = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* 忽略 */ } }, CONFIG.GATEWAY.timeout);
         fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctrl.signal })
           .then(async res => {
             if (!res.ok) {
@@ -4174,11 +4291,13 @@
             }
             flush();
             state.done = true;
+            clearTimeout(kill);
             if (onDone) {
               onDone(state.full, state.reasoning);
             }
           })
           .catch(err => {
+            clearTimeout(kill);
             if (state.done) {
               return;
             }
@@ -4608,9 +4727,25 @@
       width:100%;background:var(--bg-soft);border:1px solid var(--line);border-radius:8px;color:var(--fg);
       padding:8px 10px;font:13px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;outline:none}
     #${PANEL_ID} .apa-field input:focus,#${PANEL_ID} .apa-field textarea:focus{border-color:var(--brand)}
-    #${PANEL_ID} .apa-field textarea{resize:vertical;min-height:150px;font-family:ui-monospace,Menlo,monospace;
-      font-size:12px;line-height:1.6}
+    #${PANEL_ID} .apa-field textarea{resize:none;overflow:hidden;field-sizing:content;min-height:150px;
+      font-family:ui-monospace,Menlo,monospace;font-size:12px;line-height:1.6}
     #${PANEL_ID} .apa-field .hint{font-size:11.5px;color:var(--fg-mute);margin-top:4px}
+    #${PANEL_ID} .apa-prompt-update{border:1px solid var(--brand);border-radius:9px;padding:10px 12px;
+      margin-bottom:12px;background:var(--brand-soft)}
+    #${PANEL_ID} .apa-prompt-update-title{font-size:12.5px;font-weight:600;color:var(--brand);margin-bottom:4px}
+    #${PANEL_ID} .apa-prompt-update-body{font-size:12px;color:var(--fg-dim);line-height:1.6;margin-bottom:8px}
+    #${PANEL_ID} .apa-prompt-update-actions{display:flex;gap:8px}
+    #${PANEL_ID} .apa-prompt-update-preview{display:none;margin:8px 0 0;padding:8px 10px;border:1px solid var(--line);
+      border-radius:8px;background:var(--bg);white-space:pre-wrap;
+      font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.55;color:var(--fg-dim)}
+    .apa-ctx-menu{position:fixed;z-index:2147483647;min-width:132px;border-radius:9px;
+      border:1px solid rgba(128,128,128,.4);box-shadow:0 10px 30px rgba(0,0,0,.32);padding:5px;
+      font:13px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+    .apa-ctx-menu button{display:block;width:100%;text-align:left;background:none;border:0;color:inherit;
+      padding:7px 10px;border-radius:6px;cursor:pointer;font-size:13px}
+    .apa-ctx-menu button:hover{background:rgba(124,92,255,.16)}
+    .apa-ctx-menu button[disabled]{opacity:.4;cursor:default}
+    .apa-ctx-menu button.danger{color:#e5484d}
     #${PANEL_ID} .apa-set-foot{padding:12px 20px;border-top:1px solid var(--line);display:flex;gap:8px;justify-content:flex-end}
     #${PANEL_ID} .apa-check{color:var(--ok);font-size:12px;margin-left:8px}
     #${PANEL_ID} .apa-preview-card{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin-bottom:8px;
@@ -5008,6 +5143,16 @@
         e.stopPropagation();
         this.openFromToc(item.getAttribute('data-toc-entry'));
       });
+      // 目录：右键某条 → 小操作菜单（重新分析 / 删除）
+      DOM.on(root.querySelector('[data-el="preview"]'), 'contextmenu', e => {
+        const item = DOM.closest(e.target, '[data-toc-entry]');
+        if (!item) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        this.openTocMenu(item.getAttribute('data-toc-entry'), e.clientX, e.clientY);
+      });
 
       DOM.on(root.querySelector('[data-act="verify"]'), 'click', () => this.verify());
       DOM.on(root.querySelector('[data-act="copy"]'), 'click', () => {
@@ -5216,6 +5361,112 @@
       box.innerHTML = lines.join('');
     },
 
+    /** 左栏右键菜单：重新分析 / 删除 */
+    openTocMenu(entryId, x, y) {
+      this.closeTocMenu();
+      const hit = Vault.find(entryId);
+      if (!hit) {
+        return;
+      }
+      const busy = hit.status === 'running' || hit.status === 'queued';
+      const menu = DOM.create('div', { className: 'apa-ctx-menu', attrs: { 'data-apa-ctx': '1' } });
+      menu.innerHTML = '<button type="button" data-ctx-act="rerun"' + (busy ? ' disabled' : '') + '>重新分析</button>'
+        + '<button type="button" data-ctx-act="delete" class="danger">删除</button>';
+      DOM.mount(menu);
+      const cs = getComputedStyle(this.root);
+      menu.style.background = (cs.getPropertyValue('--bg') || '').trim() || '#26292e';
+      menu.style.color = (cs.getPropertyValue('--fg') || '').trim() || '#e8e8e8';
+      const r = menu.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+      this._tocMenu = menu;
+      DOM.on(menu, 'click', e => {
+        const btn = DOM.closest(e.target, '[data-ctx-act]');
+        if (!btn) {
+          return;
+        }
+        const act = btn.getAttribute('data-ctx-act');
+        this.closeTocMenu();
+        if (act === 'rerun') {
+          this.rerunEntry(entryId);
+        } else if (act === 'delete') {
+          this.deleteEntry(entryId, hit);
+        }
+      });
+      const onDoc = ev => { if (!menu.contains(ev.target)) { this.closeTocMenu(); } };
+      const onScroll = () => this.closeTocMenu();
+      setTimeout(() => {
+        DOM.on(document, 'mousedown', onDoc, true);
+        DOM.on(document, 'contextmenu', onDoc, true);
+        DOM.on(window, 'scroll', onScroll, true);
+        this._tocMenuOff = () => {
+          document.removeEventListener('mousedown', onDoc, true);
+          document.removeEventListener('contextmenu', onDoc, true);
+          window.removeEventListener('scroll', onScroll, true);
+        };
+      }, 0);
+    },
+
+    /** 关掉左栏右键菜单 */
+    closeTocMenu() {
+      if (this._tocMenu) {
+        try { this._tocMenu.remove(); } catch (e) { /* 忽略 */ }
+        this._tocMenu = null;
+      }
+      if (this._tocMenuOff) {
+        try { this._tocMenuOff(); } catch (e) { /* 忽略 */ }
+        this._tocMenuOff = null;
+      }
+    },
+
+    /** 右键「重新分析」：用已存快照重跑 */
+    rerunEntry(id) {
+      if (Worker.active[id]) {
+        this.toast('这条正在分析中');
+        return;
+      }
+      Worker.rerun(id).then(ok => {
+        if (!ok) {
+          return;
+        }
+        this.toast('已重新排队分析');
+        this.renderToc();
+        if (this.currentEntryId === id) {
+          this.watchAnalysis(id);
+        }
+      });
+    },
+
+    /** 右键「删除」：从库和队列删掉，并恢复页面 ✦ 为未分析 */
+    deleteEntry(id, hit) {
+      if (Worker.active[id]) {
+        this.toast('正在分析中，先等它结束');
+        return;
+      }
+      const uid = hit && hit.snapshot && hit.snapshot.unitId;
+      Vault.remove(id).then(ok => {
+        if (!ok) {
+          return;
+        }
+        if (uid) {
+          Status.clear(uid);
+          Marks.setState(uid, 'none', '');
+        }
+        if (this.currentEntryId === id) {
+          this.clearWatch();
+          this.currentEntryId = null;
+          const out = this.el('out');
+          if (out) {
+            out.innerHTML = '<div class="apa-empty">已删除这条分析</div>';
+          }
+          this.setStatus('已删除');
+          this.renderFollowup(null);
+        }
+        this.renderToc();
+        this.toast('已删除');
+      });
+    },
+
     renderPreview(data) {
       // 抓取预览现在渲染到「送入模型的内容」标签的上方 ——
       // 左栏改成了目录树。预览里的图片缩略图、链接域名是 prompt 里没有的，
@@ -5342,64 +5593,7 @@
      * 「分析完」和「看过了」是两件事 —— 只有真的点开看过，才算已读。
      */
     openFromToc(entryId) {
-      const hit = Vault.find(entryId);
-      if (!hit) {
-        return;
-      }
-      this.currentEntryId = entryId;
-      this.build();
-      this.root.style.display = 'flex';
-      this.markReadNow(entryId, hit);
-      this.renderToc();
-      this.locateTocEntry(entryId);
-      this.switchTab('result');
-      this.renderFollowup(entryId);
-
-      const out = this.el('out');
-      const status = this.el('status');
-      this.lastAnalysis = hit.analysis || '';
-      this.lastReasoning = '';
-      this.setSub(hit.title || '');
-
-      if (hit.status === 'done' && hit.analysis) {
-        this.switchTab('result');
-        out.innerHTML = this.renderStream(hit.analysis, '', false);
-        this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
-      } else if (hit.status === 'failed') {
-        this.switchTab('result');
-        out.innerHTML = '<div class="apa-empty">分析失败：' + Text.escape(hit.error || '未知原因')
-          + '<br><br><button type="button" data-act="retry" data-entry="' + entryId + '">重试</button></div>';
-        this.setStatus('分析失败：' + (hit.error || ''), 'err');
-      } else {
-        // 排队中 / 分析中 → 订阅实时输出
-        this.switchTab('result');
-        out.innerHTML = '<div class="apa-empty">' + (hit.status === 'running' ? '正在分析…' : '准备中…')
-          + '下面会实时出现模型的思考与输出</div>';
-        this.setStatus(hit.status === 'running' ? '正在分析…' : '准备中…');
-        // 取消上一个订阅（不然会一直累积，且旧回调还会乱改面板）
-        if (typeof this._unwatch === 'function') {
-          try { this._unwatch(); } catch (e) { /* 忽略 */ }
-          this._unwatch = null;
-        }
-        // 取消上一个订阅
-      if (typeof this._unwatch === 'function') {
-        try { this._unwatch(); } catch (e) { /* 忽略 */ }
-        this._unwatch = null;
-      }
-      this._unwatch = Worker.listen(entryId, (type, payload) => {
-          if (type === 'delta') {
-            const now = Date.now();
-            if (now - (this._lastRender || 0) > 80) {
-              this._lastRender = now;
-              out.innerHTML = this.renderStream(payload.full || '', payload.think || '');
-              out.scrollTop = out.scrollHeight;
-            }
-          } else if (type === 'done') {
-            this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
-          }
-        });
-      }
-      this.renderToc();
+      this.watchAnalysis(entryId);
     },
 
     /** 打开面板并切到某个标签 */
@@ -5471,37 +5665,68 @@
       this.locateTocEntry(entryId);
       this.switchTab('result');
       this.renderFollowup(entryId);
-
-      const out = this.el('out');
-      const status = this.el('status');
       this.setSub(hit.title || '');
       this.lastAnalysis = hit.analysis || '';
       this.lastReasoning = '';
 
-      // 已完成：直接显示结果
+      this.clearWatch();
+      if (this.renderTerminal(hit, entryId)) {
+        return;
+      }
+      this.attachRunning(entryId, hit);
+    },
+
+    /** 渲染终态（已完成 / 失败）；已处理返回 true */
+    renderTerminal(hit, entryId) {
+      const out = this.el('out');
       if (hit.status === 'done' && hit.analysis) {
         out.innerHTML = this.renderStream(hit.analysis, '', false);
         this.setStatus('已完成 · ' + DateUtil.format(hit.finishedAt || hit.createdAt), 'ok');
-        return;
+        return true;
       }
-      // 失败：显示原因，并给重试
       if (hit.status === 'failed') {
         out.innerHTML = '<div class="apa-empty">上次分析失败：' + Text.escape(hit.error || '未知原因')
           + '<br><br><button type="button" data-act="retry" data-entry="' + entryId + '">重试</button></div>';
         this.setStatus('上次分析失败：' + (hit.error || ''), 'err');
-        return;
+        return true;
       }
+      return false;
+    },
 
-      // 排队中 / 分析中：订阅实时输出
-      out.innerHTML = '<div class="apa-empty">' +
-        (hit.status === 'running' ? '正在分析…下面会实时出现模型的思考与输出' : '准备中…下面会实时出现模型的思考与输出') +
-        '</div>';
-      this.setStatus(hit.status === 'running' ? '正在分析…' : '排队中…');
+    /** 清掉当前实时订阅与兜底轮询 */
+    clearWatch() {
+      if (typeof this._unwatch === 'function') {
+        try { this._unwatch(); } catch (e) { /* 忽略 */ }
+        this._unwatch = null;
+      }
+      if (this._watchPoll) {
+        clearInterval(this._watchPoll);
+        this._watchPoll = null;
+      }
+    },
+
+    /** 订阅一条进行中的分析：本地实时事件 + 跨标签/僵尸兜底轮询 */
+    attachRunning(entryId, hit) {
+      const out = this.el('out');
+      const elsewhere = Worker.ownedElsewhere(hit);
+      const paint = () => {
+        const msg = elsewhere
+          ? '另一标签页正在分析这条…（本页只同步进度）'
+          : '模型正在生成结果，请稍候…';
+        out.innerHTML = '<div class="apa-empty">' + msg + '</div>';
+      };
+      paint();
+      this.setStatus(elsewhere ? '另一标签页正在分析…' : (hit.status === 'running' ? '正在分析…' : '排队中…'));
 
       this._unwatch = Worker.listen(entryId, (type, payload) => {
         if (type === 'start') {
           this.setStatus('正在准备…');
+        } else if (type === 'channel') {
+          this.setStatus(Gateway.statusText(payload.channel));
         } else if (type === 'delta') {
+          if (typeof payload.think === 'string') {
+            this.lastReasoning = payload.think;
+          }
           const now = Date.now();
           if (now - (this._lastRender || 0) > 80) {
             this._lastRender = now;
@@ -5509,14 +5734,41 @@
             out.scrollTop = out.scrollHeight;
           }
         } else if (type === 'done') {
-          this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
-          this.lastAnalysis = payload.full || '';
+          this.renderDone(out, payload.full || '', this.lastReasoning || '');
+          this.clearWatch();
         } else if (type === 'error') {
           const why = Gateway.explain(payload.error);
           this.setStatus('失败：' + why, 'err');
           out.innerHTML = '<div class="apa-empty">调用失败：' + Text.escape(why) + '</div>';
+          this.clearWatch();
         }
       });
+
+      let recovering = false;
+      this._watchPoll = setInterval(() => {
+        if (!this.root || this.root.style.display === 'none' || this.currentEntryId !== entryId) {
+          this.clearWatch();
+          return;
+        }
+        const cur = Vault.find(entryId);
+        if (!cur) {
+          this.clearWatch();
+          return;
+        }
+        if (cur.status === 'done' || cur.status === 'failed') {
+          this.renderTerminal(cur, entryId);
+          this.clearWatch();
+          return;
+        }
+        // 本页没在跑、也不归别的存活标签页 → 僵尸，催一次恢复
+        if (!recovering && !Worker.active[entryId] && !Worker.ownedElsewhere(cur)) {
+          recovering = true;
+          this.setStatus('检测到中断，正在恢复…');
+          Worker.reclaimStale()
+            .then(() => Worker.pump())
+            .then(() => { recovering = false; }, () => { recovering = false; });
+        }
+      }, 2500);
     },
 
     /**
@@ -5559,14 +5811,12 @@
       }
       const hit = entryId ? Vault.find(entryId) : null;
       const thread = hit && Array.isArray(hit.thread) ? hit.thread : [];
-      if (!hit) {
-        box.innerHTML = '<div class="apa-empty" style="padding:12px">分析完成后就能在这里评论追问。</div>';
+      if (!hit || !thread.length) {
+        box.innerHTML = '';
+        box.style.display = 'none';
         return;
       }
-      if (!thread.length) {
-        box.innerHTML = '<div class="apa-empty" style="padding:12px">还没有评论。对这份分析有疑问，就在下面问。</div>';
-        return;
-      }
+      box.style.display = '';
       box.innerHTML = thread.map(t => {
         const cls = t.role === 'user' ? 'user' : 'assistant';
         const text = Text.escape(String(t.text || '')).replace(/\n/g, '<br>');
@@ -5661,7 +5911,8 @@
             this.toast('回复失败：' + why);
             this.setStatus('回复失败', 'err');
             finish();
-          }
+          },
+          ch => this.setStatus(Gateway.statusText(ch))
         );
       } catch (error) {
         Logger.error(error);
@@ -5723,9 +5974,9 @@
         '    <div class="hint">实测 high 会把大量 token 花在思考里、正文被截断；low 正文完整</div></div>',
         '  <div class="apa-field"><label>单次最大输出 token</label>',
         '    <input type="number" data-set="maxTokens" value="' + Text.escape(s.maxTokens) + '">',
+        '    <div class="hint">太小会导致「想了半天没正文」，建议不低于 16000</div></div>',
         '</div>',
         '<div class="apa-set-sec" data-sec-body="ui">',
-        '    <div class="hint">太小会导致「想了半天没正文」，建议不低于 16000</div></div>',
         '  <div class="apa-field"><label>同时分析几条</label>',
         '    <input type="number" data-set="concurrency" min="1" max="8" value="' + Text.escape(s.concurrency) + '">',
         '    <div class="hint">逛着帖可能一口气点三四条，这里决定同时跑几个（1-8）。</div></div>',
@@ -5735,13 +5986,9 @@
         '      <option value="0">关闭</option>',
         '    </select>',
         '    <div class="hint">分析完成只在角标累加数字，不弹窗、不抢焦点</div></div>',
-        '  <div class="apa-field"><label>最多送入多少条评论</label>',
-        '    <input type="number" data-set="maxComments" value="' + Text.escape(s.maxComments) + '"></div>',
-        '  <div class="apa-field"><label>自动下滚加载评论次数</label>',
-        '    <input type="number" data-set="autoScroll" value="' + Text.escape(s.autoScroll) + '">',
-        '    <div class="hint">小红书评论区懒加载，填 0 表示不自动滚动</div></div>',
         '</div>',
         '<div class="apa-set-sec" data-sec-body="prompt">',
+        '  <div data-el="promptUpdate"></div>',
         '  <div class="apa-field"><label>提示词预设</label>',
         '    <div class="apa-preset-bar">',
         '      <select data-set="activePreset"></select>',
@@ -5759,9 +6006,10 @@
         '  </div>',
         '  <div class="apa-field"><label>系统提示词</label>',
         '    <textarea data-set="systemPrompt" style="min-height:200px">' + Text.escape(s.systemPrompt) + '</textarea></div>',
-        '  <div class="apa-field"><label>用户提示词（用 {{platform}} {{url}} {{account}} {{browserState}} {{post}} {{comments}} {{commentCount}} 占位）</label>',
-        '    <textarea data-set="userPrompt" style="min-height:280px">' + Text.escape(s.userPrompt) + '</textarea></div>',
-        '</div>',
+        '  <div class="apa-field"><label>用户提示词</label>',
+        '    <textarea data-set="userPrompt" style="min-height:280px">' + Text.escape(s.userPrompt) + '</textarea>',
+        '    <div class="hint">帖子原文、评论区、链接、浏览状态由脚本自动带入；这里只需写指令和输出格式。'
+        + '保留 {{post}} 等占位符则按你排的位置插入，删掉就自动附在消息最前面。</div></div>',
         '</div>',
         '</div>',
         '<div class="apa-set-foot">',
@@ -5794,6 +6042,16 @@
         box.querySelectorAll('[data-sec-body]').forEach(x => {
           x.classList.toggle('on', x.getAttribute('data-sec-body') === name);
         });
+        // 切到「提示词」等分节后 textarea 才可见，这时再按内容自增高
+        this.fitTextareas(box);
+      });
+      // 输入时实时自增高，避免 textarea 内部出现滚动条
+      DOM.on(box, 'input', e => {
+        const ta = e.target;
+        if (ta && ta.tagName === 'TEXTAREA') {
+          ta.style.height = 'auto';
+          ta.style.height = ta.scrollHeight + 'px';
+        }
       });
 
       // ---- 提示词预设 ----
@@ -5827,6 +6085,7 @@
         }
       };
       renderPresets();
+      this.renderPromptUpdate(box);
 
       if (presetSel) {
         DOM.on(presetSel, 'change', () => {
@@ -5897,7 +6156,7 @@
       DOM.on(box.querySelector('[data-act="set-cancel"]'), 'click', closeSettings);
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
         const patch = {};
-        const NUMERIC = ['maxComments', 'autoScroll', 'maxTokens', 'concurrency'];
+        const NUMERIC = ['maxTokens', 'concurrency'];
         box.querySelectorAll('[data-set]').forEach(el => {
           const k = el.getAttribute('data-set');
           if (k === 'activePreset' || k === 'presetName') {
@@ -5965,12 +6224,74 @@
       });
     },
 
+    /** 渲染「默认提示词有新版本」提示卡：只提示与预览，不自动替换 */
+    renderPromptUpdate(box) {
+      const host = box.querySelector('[data-el="promptUpdate"]');
+      if (!host) {
+        return;
+      }
+      host.innerHTML = '';
+      if (!Settings.promptUpdateAvailable()) {
+        return;
+      }
+      host.innerHTML = [
+        '<div class="apa-prompt-update">',
+        '  <div class="apa-prompt-update-title">默认提示词有新版可用</div>',
+        '  <div class="apa-prompt-update-body">你当前用的仍是旧版默认（含「内容总结 / 事实核查表」等）。'
+          + '新版更精简：一句话结论 / 风险与盲区 / 行动建议。是否采用由你决定，不会自动替换。</div>',
+        '  <div class="apa-prompt-update-actions">',
+        '    <button type="button" data-act="prompt-view">查看新版</button>',
+        '    <button type="button" data-act="prompt-adopt" class="primary">采用新版</button>',
+        '    <button type="button" data-act="prompt-dismiss">保持现状</button>',
+        '  </div>',
+        '  <pre class="apa-prompt-update-preview" data-el="promptPreview"></pre>',
+        '</div>'
+      ].join('');
+      const preview = host.querySelector('[data-el="promptPreview"]');
+      DOM.on(host.querySelector('[data-act="prompt-view"]'), 'click', () => {
+        const showing = preview.style.display === 'block';
+        if (showing) {
+          preview.style.display = 'none';
+        } else {
+          preview.textContent = CONFIG.PROMPT.user;
+          preview.style.display = 'block';
+        }
+      });
+      DOM.on(host.querySelector('[data-act="prompt-adopt"]'), 'click', () => {
+        const ta = box.querySelector('[data-set="userPrompt"]');
+        if (ta) {
+          ta.value = CONFIG.PROMPT.user;
+          this.fitTextareas(box);
+        }
+        host.innerHTML = '<div class="apa-prompt-update-body">已填入新版默认，点下方「保存」生效。</div>';
+      });
+      DOM.on(host.querySelector('[data-act="prompt-dismiss"]'), 'click', () => {
+        Settings.dismissPromptUpdate();
+        host.innerHTML = '';
+      });
+    },
+
     openSettings() {
       this.buildSettings();
       const box = this.el('settings');
       if (box) {
         box.classList.add('open');
+        this.fitTextareas(box);
       }
+    },
+
+    /** 让设置里的 textarea 高度贴合内容，去掉内部滚动条，只留外层弹窗滚动 */
+    fitTextareas(box) {
+      if (!box) {
+        return;
+      }
+      box.querySelectorAll('.apa-field textarea').forEach(ta => {
+        if (!ta.offsetParent) {
+          return;
+        }
+        ta.style.height = 'auto';
+        ta.style.height = ta.scrollHeight + 'px';
+      });
     },
 
     exportResult() {
@@ -6072,14 +6393,7 @@
             }
           },
           (full, think) => {
-            this.lastAnalysis = full;
-            this.lastReasoning = think || reasoning;
-            out.innerHTML = this.renderStream(full, this.lastReasoning, false);
-            if (!full) {
-              this.setStatus('模型只输出了思考过程，没有正文（试试调低思考强度或换模型）', 'err');
-            } else {
-              this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
-            }
+            this.renderDone(out, full, think || reasoning);
             resolve(full);
           },
           error => {
@@ -6087,10 +6401,24 @@
             this.setStatus('失败：' + why, 'err');
             out.innerHTML = '<div class="apa-empty">调用失败：' + Text.escape(why) + '</div>';
             reject(error);
-          }
+          },
+          ch => this.setStatus(Gateway.statusText(ch))
         );
         this._req = req;
       });
+    },
+
+    /** 流式结束：把最终全文落到面板，并按有无正文设置状态 */
+    renderDone(out, full, reasoning) {
+      this.lastAnalysis = full;
+      this.lastReasoning = reasoning || '';
+      out.innerHTML = this.renderStream(full, this.lastReasoning, false);
+      out.scrollTop = out.scrollHeight;
+      if (full) {
+        this.setStatus('完成 · ' + DateUtil.format(Date.now()), 'ok');
+      } else {
+        this.setStatus('模型只输出了思考过程，没有正文（试试调低思考强度或换模型）', 'err');
+      }
     },
 
     /**
@@ -6187,6 +6515,13 @@
       }
     };
     Logger.log('已启动 · 平台', PLATFORM);
+    // 启动恢复与看护：拉起上次遗留的 running/queued，避免刷新后永远转圈
+    try {
+      Worker.recover();
+      Worker.startWatchdog();
+    } catch (error) {
+      Logger.warn('队列恢复失败：', error && error.message);
+    }
     // 调试句柄：注入调试（AppleScript）时可以 window.__apa 摸到各层
     // 版本号常驻在页面上：一眼就能确认装的是哪一版，
     // 不用去猜、不用翻脚本文件。
@@ -6228,6 +6563,11 @@
   function destroyUI() {
     try {
       Marks.stop();
+      if (Worker._timers) {
+        clearInterval(Worker._timers.heartbeat);
+        clearInterval(Worker._timers.sweep);
+        Worker._timers = null;
+      }
       const p = document.getElementById(PAN_ID);
       if (p) {
         p.remove();
