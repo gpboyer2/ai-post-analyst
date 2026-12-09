@@ -672,6 +672,64 @@
       return new Promise(resolve => setTimeout(resolve, ms));
     },
 
+    /** 写剪贴板：成功与失败都回调，调用方只管提示文案 */
+    Clipboard: {
+      copy(text, ok, fail) {
+        const done = typeof ok === 'function' ? ok : () => {};
+        const error = typeof fail === 'function' ? fail : done;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(String(text == null ? '' : text)).then(done, error);
+        } else {
+          error();
+        }
+      }
+    },
+
+    /** 键盘绑定：Esc 关弹层，Enter/Space 激活角色按钮 */
+    Keys: {
+      onEscape(el, close, shouldHandle) {
+        DOM.on(el, 'keydown', e => {
+          if (e.key !== 'Escape') {
+            return;
+          }
+          if (shouldHandle && !shouldHandle()) {
+            return;
+          }
+          e.stopPropagation();
+          close(e);
+        }, true);
+      },
+      onActivate(el, handler) {
+        DOM.on(el, 'keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+            e.preventDefault();
+            handler(e);
+          }
+        });
+      }
+    },
+
+    /** 弹层开合：统一 open 类的写法，设置面板与关于弹窗共用 */
+    Modal: {
+      open(el) {
+        if (el) {
+          el.classList.add('open');
+        }
+      },
+      close(el) {
+        if (el) {
+          el.classList.remove('open');
+        }
+      }
+    },
+
+    /** 平台显示名：关于弹窗等处共用一份映射 */
+    Platform: {
+      label(code) {
+        return { x: 'X（Twitter）', xhs: '小红书', generic: '通用网页' }[code] || code || '';
+      }
+    },
+
     /**
      * 串行化器：把「读-改-写」排成一条链，一次只做一个。
      *
@@ -5446,7 +5504,8 @@
           this.toast('还没有分析结果');
           return;
         }
-        navigator.clipboard.writeText(this.lastAnalysis).then(
+        Utils.Clipboard.copy(
+          this.lastAnalysis,
           () => this.toast('已复制到剪贴板'),
           () => this.toast('复制失败，请手动选择')
         );
@@ -5473,12 +5532,7 @@
       });
       DOM.on(root.querySelector('[data-act="settings"]'), 'click', () => this.openSettings());
 
-      DOM.on(root, 'keydown', e => {
-        if (e.key === 'Escape' && this.root.style.display !== 'none') {
-          e.stopPropagation();
-          this.close();
-        }
-      }, true);
+      Utils.Keys.onEscape(root, () => this.close(), () => this.root.style.display !== 'none');
 
       // 面板内滚动不穿透到页面：可滚区域用 overscroll-behavior:contain
       // 吃掉边界回弹，这里兜底 —— 面板内还能滚才放行，否则取消 wheel。
@@ -6365,7 +6419,7 @@
         this.buildSettings();
       });
 
-      const closeSettings = () => box.classList.remove('open');
+      const closeSettings = () => Utils.Modal.close(box);
       DOM.on(box.querySelector('[data-act="set-close"]'), 'click', closeSettings);
       DOM.on(box.querySelector('[data-act="set-cancel"]'), 'click', closeSettings);
       DOM.on(box.querySelector('[data-act="set-save"]'), 'click', () => {
@@ -6393,7 +6447,7 @@
           Settings.save({ systemPrompt: patch.systemPrompt, userPrompt: patch.userPrompt });
         }
         this.toast('已保存');
-        box.classList.remove('open');
+        closeSettings();
       });
       DOM.on(box.querySelector('[data-act="set-reset"]'), 'click', () => {
         // 把当前预设的提示词恢复成出厂默认
@@ -6501,7 +6555,7 @@
       this.buildSettings();
       const box = this.el('settings');
       if (box) {
-        box.classList.add('open');
+        Utils.Modal.open(box);
         this.fitTextareas(box);
       }
     },
