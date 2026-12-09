@@ -685,7 +685,7 @@
       }
     },
 
-    /** 键盘绑定：Esc 关弹层，Enter/Space 激活角色按钮 */
+    /** Esc 关弹层 */
     Keys: {
       onEscape(el, close, shouldHandle) {
         DOM.on(el, 'keydown', e => {
@@ -698,8 +698,21 @@
           e.stopPropagation();
           close(e);
         }, true);
-      },
-      onActivate(el, handler) {
+      }
+    },
+
+    /** 角色按钮：把普通元素变成可点、可键盘激活的按钮 */
+    Button: {
+      activate(el, handler, title) {
+        if (!el || typeof handler !== 'function') {
+          return;
+        }
+        if (title) {
+          el.setAttribute('title', title);
+        }
+        el.setAttribute('role', 'button');
+        el.setAttribute('tabindex', '0');
+        DOM.on(el, 'click', handler);
         DOM.on(el, 'keydown', e => {
           if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
             e.preventDefault();
@@ -709,7 +722,7 @@
       }
     },
 
-    /** 弹层开合：统一 open 类的写法，设置面板与关于弹窗共用 */
+    /** 弹层开合：统一 open 类的写法，设置面板等共用 */
     Modal: {
       open(el) {
         if (el) {
@@ -720,13 +733,6 @@
         if (el) {
           el.classList.remove('open');
         }
-      }
-    },
-
-    /** 平台显示名：关于弹窗等处共用一份映射 */
-    Platform: {
-      label(code) {
-        return { x: 'X（Twitter）', xhs: '小红书', generic: '通用网页' }[code] || code || '';
       }
     },
 
@@ -6780,15 +6786,13 @@
     try {
       const badge = DOM.create('div', {
         id: 'apa-version',
-        text: 'AI分析 v' + CONFIG.VERSION,
-        attrs: { role: 'button', tabindex: '0', title: '打开面板' }
+        text: 'AI分析 v' + CONFIG.VERSION
       });
       badge.style.cssText = 'position:fixed;left:8px;bottom:6px;z-index:2147483000;font:11px/1.4 -apple-system,'
         + 'BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--brand);background:var(--glass);'
         + 'border:1px solid var(--glass-line);border-radius:6px;padding:2px 7px;'
         + 'opacity:.8;letter-spacing:.3px;backdrop-filter:saturate(180%) blur(8px)';
-      DOM.on(badge, 'click', () => UI.open());
-      Utils.Keys.onActivate(badge, () => UI.open());
+      Utils.Button.activate(badge, () => UI.open(), '打开面板');
       DOM.mount(badge);
     } catch (error) {
       /* 忽略 */
