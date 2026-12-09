@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0901
+// @version      2026.12.0902
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0901',
+    VERSION: '2026.12.0902',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -4806,7 +4806,7 @@
      *   --warn      强调色（黄）
      *   --ok / --err
      * --------------------------------------------------------------- */
-    #${PANEL_ID},.apa-toast,.apa-mark,#apa-version,#apa-about{
+    #${PANEL_ID},.apa-toast,.apa-mark,#apa-version{
       --bg:#ffffff; --bg-soft:#f4f5f7; --bg-deep:#eceef1;
       --fg:#0f1419; --fg-dim:#536471; --fg-mute:#8b98a5;
       --line:#d7dce1; --line-soft:#e6e9ec;
@@ -4826,7 +4826,7 @@
       --mark-warn-fg:#f5c518;
     }
     @media (prefers-color-scheme: dark){
-      #${PANEL_ID},.apa-toast,.apa-mark,#apa-version,#apa-about{
+      #${PANEL_ID},.apa-toast,.apa-mark,#apa-version{
         --bg:#16181c; --bg-soft:#1c1f23; --bg-deep:#111316;
         --fg:#e7e9ea; --fg-dim:#a8b3bc; --fg-mute:#71767b;
         --line:#2f3336; --line-soft:#22262b;
@@ -4925,43 +4925,11 @@
     #${PANEL_ID} .apa-preset-hint{font-size:11.5px;color:var(--fg-mute);margin:-2px 0 10px;
       line-height:1.6}
 
-    /* 版本角标：跟随系统外观，可点开「关于」弹窗 */
+    /* 版本角标：跟随系统外观，点开主面板 */
     #apa-version{color:var(--brand);background:var(--glass);border:1px solid var(--glass-line);
       cursor:pointer;transition:opacity .15s ease,border-color .15s ease}
     #apa-version:hover{opacity:1;border-color:var(--brand)}
     #apa-version:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-
-    /* ---- 关于弹窗 ------------------------------------------------
-     * 独立于主面板：主面板关着时也能点左下角角标打开。
-     * 样式沿用同一套 CSS 变量，深浅色跟随系统。
-     * ------------------------------------------------------------- */
-    #apa-about{position:fixed;inset:0;z-index:2147483401;display:none;align-items:center;justify-content:center;
-      font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--fg)}
-    #apa-about.open{display:flex}
-    #apa-about .apa-about-mask{position:absolute;inset:0;background:rgba(0,0,0,.45)}
-    #apa-about .apa-about-card{position:relative;width:min(92vw,440px);max-height:80vh;overflow-y:auto;
-      background:var(--bg);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
-      display:flex;flex-direction:column;overscroll-behavior:contain}
-    #apa-about .apa-about-head{display:flex;align-items:center;gap:10px;padding:14px 18px;
-      border-bottom:1px solid var(--line)}
-    #apa-about .apa-about-title{font-size:15px;font-weight:600;color:var(--brand)}
-    #apa-about button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);
-      background:var(--bg-soft);color:var(--fg);padding:6px 11px;line-height:1;
-      display:inline-flex;align-items:center;justify-content:center;gap:5px;
-      transition:background .15s ease,border-color .15s ease}
-    #apa-about button:hover{background:var(--bg);border-color:var(--fg-mute)}
-    #apa-about .apa-about-head button{margin-left:auto}
-    #apa-about button.primary{background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600}
-    #apa-about button.primary:hover{filter:brightness(1.08)}
-    #apa-about .apa-about-body{padding:18px}
-    #apa-about .apa-about-ver{font-size:24px;font-weight:700;color:var(--brand);letter-spacing:.5px;margin-bottom:14px}
-    #apa-about .apa-about-row{display:flex;gap:12px;padding:7px 0;border-bottom:1px solid var(--line-soft);font-size:12.5px}
-    #apa-about .apa-about-row:last-child{border-bottom:none}
-    #apa-about .apa-about-row dt{flex:none;width:72px;color:var(--fg-mute)}
-    #apa-about .apa-about-row dd{margin:0;color:var(--fg);word-break:break-all}
-    #apa-about .apa-about-note{margin-top:14px;font-size:11.5px;color:var(--fg-mute);line-height:1.7}
-    #apa-about .apa-about-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;
-      border-top:1px solid var(--line)}
 
     /* ---- 滚动条：细窄、圆角、hover 变色 ---------------------- */
     #${PANEL_ID} *::-webkit-scrollbar{width:10px;height:10px}
@@ -6731,113 +6699,6 @@
   };
 
   // ==================================================================
-  // 6.5 关于弹窗（左下角版本角标点开）
-  // ------------------------------------------------------------------
-  // 角标只放版本号、一眼能看；版本详情放这里。
-  // 独立于主面板 —— 主面板关着时也能点开；关闭靠遮罩、按钮或 Esc。
-  // ==================================================================
-  const About = {
-    root: null,
-
-    build() {
-      if (this.root) {
-        return this.root;
-      }
-      const settings = Settings.load();
-      const root = DOM.create('div', {
-        id: 'apa-about',
-        className: 'apa-about',
-        attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '版本信息' }
-      });
-      root.innerHTML = [
-        '<div class="apa-about-mask" data-act="close"></div>',
-        '<div class="apa-about-card">',
-        '  <div class="apa-about-head">',
-        '    <div class="apa-about-title">✦ AI 帖子分析师 · 关于</div>',
-        '    <button type="button" data-act="close" title="关闭">✕</button>',
-        '  </div>',
-        '  <div class="apa-about-body">',
-        '    <div class="apa-about-ver">v' + Text.escape(CONFIG.VERSION) + '</div>',
-        '    <dl>',
-        '      <div class="apa-about-row"><dt>脚本</dt><dd>AI 帖子分析师</dd></div>',
-        '      <div class="apa-about-row"><dt>版本</dt><dd>' + Text.escape(CONFIG.VERSION) + '</dd></div>',
-        '      <div class="apa-about-row"><dt>运行平台</dt><dd>' + Text.escape(Utils.Platform.label(PLATFORM)) + '</dd></div>',
-        '      <div class="apa-about-row"><dt>网关地址</dt><dd data-el="gatewayBase">'
-          + Text.escape(settings.gatewayBase || CONFIG.GATEWAY.base) + '</dd></div>',
-        '      <div class="apa-about-row"><dt>默认模型</dt><dd data-el="model">'
-          + Text.escape(settings.model || CONFIG.GATEWAY.model) + '</dd></div>',
-        '    </dl>',
-        '    <div class="apa-about-note">左下角常驻这个版本角标，点它随时能确认装的是哪一版。</div>',
-        '  </div>',
-        '  <div class="apa-about-foot">',
-        '    <button type="button" data-act="copy">复制版本号</button>',
-        '    <button type="button" class="primary" data-act="close">知道了</button>',
-        '  </div>',
-        '</div>'
-      ].join('');
-      DOM.mount(root);
-      this.root = root;
-
-      DOM.on(root, 'click', e => {
-        const act = DOM.closest(e.target, '[data-act]');
-        if (!act) {
-          return;
-        }
-        const name = act.getAttribute('data-act');
-        if (name === 'close') {
-          this.close();
-        } else if (name === 'copy') {
-          this.copyVersion();
-        }
-      });
-      // Esc 绑在 document 上：点卡片文本后焦点可能掉到 body，只绑弹窗根节点会收不到。
-      Utils.Keys.onEscape(document, () => this.close(), () => this.root && this.root.classList.contains('open'));
-      return root;
-    },
-
-    open() {
-      this.build();
-      const card = this.root.querySelector('.apa-about-card');
-      // 网关地址可能在设置里改过：每次打开都刷新，别拿建好时的旧值。
-      const base = this.root.querySelector('[data-el="gatewayBase"]');
-      if (base) {
-        base.textContent = Settings.load().gatewayBase || CONFIG.GATEWAY.base;
-      }
-      const model = this.root.querySelector('[data-el="model"]');
-      if (model) {
-        model.textContent = Settings.load().model || CONFIG.GATEWAY.model;
-      }
-      Utils.Modal.open(this.root);
-      if (card) {
-        const copy = card.querySelector('[data-act="copy"]');
-        if (copy) {
-          copy.focus();
-        }
-      }
-    },
-
-    close() {
-      Utils.Modal.close(this.root);
-    },
-
-    copyVersion() {
-      const version = 'v' + CONFIG.VERSION;
-      Utils.Clipboard.copy(
-        version,
-        () => UI.toast('已复制版本号 ' + version),
-        () => UI.toast('复制失败，版本号：' + version)
-      );
-    },
-
-    destroy() {
-      if (this.root) {
-        this.root.remove();
-        this.root = null;
-      }
-    }
-  };
-
-  // ==================================================================
   // 7. 启动
   // ==================================================================
   function registerMenu() {
@@ -6920,14 +6781,14 @@
       const badge = DOM.create('div', {
         id: 'apa-version',
         text: 'AI分析 v' + CONFIG.VERSION,
-        attrs: { role: 'button', tabindex: '0', title: '点击查看版本信息' }
+        attrs: { role: 'button', tabindex: '0', title: '打开面板' }
       });
       badge.style.cssText = 'position:fixed;left:8px;bottom:6px;z-index:2147483000;font:11px/1.4 -apple-system,'
         + 'BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--brand);background:var(--glass);'
         + 'border:1px solid var(--glass-line);border-radius:6px;padding:2px 7px;'
         + 'opacity:.8;letter-spacing:.3px;backdrop-filter:saturate(180%) blur(8px)';
-      DOM.on(badge, 'click', () => About.open());
-      Utils.Keys.onActivate(badge, () => About.open());
+      DOM.on(badge, 'click', () => UI.open());
+      Utils.Keys.onActivate(badge, () => UI.open());
       DOM.mount(badge);
     } catch (error) {
       /* 忽略 */
@@ -6952,8 +6813,7 @@
       Deep: Deep,
       Utils: Utils,
       Notifier: Notifier,
-      Exporter: Exporter,
-      About: About
+      Exporter: Exporter
     };
   }
 
@@ -6974,7 +6834,6 @@
       if (vb) {
         vb.remove();
       }
-      About.destroy();
       if (UI.root) {
         UI.root = null;
       }
