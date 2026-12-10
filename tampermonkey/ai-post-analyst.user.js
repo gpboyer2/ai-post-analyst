@@ -630,6 +630,7 @@
   //   - deepClone：快照深拷贝（以前 6 处 JSON.parse(JSON.stringify(x))）
   //   - toArray  ：NodeList / 集合统一转数组
   //   - textOf   ：取节点纯文本的简写
+  //   - once     ：并发回调的收口，只执行一次（抓取/流式回调共用）
   //   - KeyValue ：带命名空间的键值仓储（Settings/Presets/Status 共用同一套读改写）
   // ==================================================================
   const Utils = {
@@ -670,6 +671,18 @@
     /** 延时（毫秒） */
     delay(ms) {
       return new Promise(resolve => setTimeout(resolve, ms));
+    },
+
+    /** 只执行一次：并发回调竞态时，收口动作只落一次 */
+    once(fn) {
+      let done = false;
+      return function () {
+        if (done) {
+          return;
+        }
+        done = true;
+        return fn.apply(this, arguments);
+      };
     },
 
     /** 写剪贴板：成功与失败都回调，调用方只管提示文案 */
@@ -1362,14 +1375,7 @@
         + '&lang=zh&token=' + this.token(id);
       if (typeof GM_xmlhttpRequest === 'function') {
         return new Promise(resolve => {
-          let done = false;
-          const finish = (value) => {
-            if (done) {
-              return;
-            }
-            done = true;
-            resolve(value);
-          };
+          const finish = Utils.once(resolve);
           const timer = setTimeout(() => finish(null), CONFIG.DEEP_FETCH_TIMEOUT);
           GM_xmlhttpRequest({
             method: 'GET',
@@ -1543,12 +1549,7 @@
      */
     fetchArticle(url) {
       return new Promise(resolve => {
-        let settled = false;
-        const finish = (value) => {
-          if (settled) {
-            return;
-          }
-          settled = true;
+        const finish = Utils.once((value) => {
           try {
             if (frame && frame.parentNode) {
               frame.parentNode.removeChild(frame);
@@ -1557,7 +1558,7 @@
             /* 忽略 */
           }
           resolve(value);
-        };
+        });
         const timer = setTimeout(() => finish(null), CONFIG.DEEP_ARTICLE_TIMEOUT);
         const frame = DOM.create('iframe', {
           attrs: {
@@ -3250,14 +3251,7 @@
     /** 把一张图变成 {dataUrl, mime}；失败返回 null */
     fetchOne(url) {
       return new Promise(resolve => {
-        let finished = false;
-        const done = result => {
-          if (finished) {
-            return;
-          }
-          finished = true;
-          resolve(result);
-        };
+        const done = Utils.once(resolve);
         // 兜底超时：GM 与 fetch 都不一定可靠地回调，
         // 没有它，一张取不到图就能把整个分析拖死。
         const guard = setTimeout(() => done(null), CONFIG.IMAGE_FETCH_TIMEOUT + 3000);
