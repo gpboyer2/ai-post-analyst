@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         [AI分析] 帖子深读 · 总结 + 评论区洞察 + 事实核查
 // @namespace    http://tampermonkey.net/
-// @version      2026.12.0902
+// @version      2026.12.1001
 // @description  在任意帖子页（X / 小红书 / 通用网页）一键调用本机 magpie 网关的 group/vigorously-ai 路由组，对当前帖子正文与评论区做总结、归纳与事实核查；支持流式输出、结果导出
 // @author       peng
 // @match        https://x.com/*
@@ -81,7 +81,7 @@
   // 1. 全局配置
   // ==================================================================
   const CONFIG = {
-    VERSION: '2026.12.0902',
+    VERSION: '2026.12.1001',
     // 默认提示词升版号：改了默认模板就 +1。老用户（仍停留旧默认、未自定义）
     // 只会在设置里收到「有新版」提示，由本人预览后决定采用或保持，绝不自动覆盖。
     PROMPT_VERSION: 3,
@@ -182,7 +182,8 @@
 
     // ---- UI 自愈 ----
     // 站点会整块重渲染，✦ 按钮要定期重新挂上（毫秒）
-    SWEEP_INTERVAL: 1500
+    SWEEP_INTERVAL: 1500,
+    MARK_SWEEP_THROTTLE: 300
   };
 
   const UI_STYLE_ID = 'apa-style';
@@ -630,6 +631,7 @@
   //   - deepClone：快照深拷贝（以前 6 处 JSON.parse(JSON.stringify(x))）
   //   - toArray  ：NodeList / 集合统一转数组
   //   - textOf   ：取节点纯文本的简写
+  //   - throttle ：窗口节流，返回带 cancel() 的调度函数（DOM 变动补挂用）
   //   - once     ：并发回调的收口，只执行一次（抓取/流式回调共用）
   //   - KeyValue ：带命名空间的键值仓储（Settings/Presets/Status 共用同一套读改写）
   // ==================================================================
@@ -671,6 +673,32 @@
     /** 延时（毫秒） */
     delay(ms) {
       return new Promise(resolve => setTimeout(resolve, ms));
+    },
+
+    /**
+     * 节流：窗口期内最多执行一次，高频触发合并成一次。
+     * 返回的函数带 cancel()，停止时撤销挂起的那次。
+     */
+    throttle(fn, wait) {
+      let timer = null;
+      const wrapped = function () {
+        if (timer) {
+          return;
+        }
+        const ctx = this;
+        const args = arguments;
+        timer = setTimeout(() => {
+          timer = null;
+          fn.apply(ctx, args);
+        }, wait);
+      };
+      wrapped.cancel = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      return wrapped;
     },
 
     /** 只执行一次：并发回调竞态时，收口动作只落一次 */
@@ -5120,6 +5148,8 @@
     HOST_CLASS: 'apa-host',
     MARK_CLASS: 'apa-mark',
     timer: null,
+    observer: null,
+    scheduledSweep: null,
 
     /** 状态 → 图标 */
     GLYPH: {
@@ -5377,6 +5407,39 @@
         return;
       }
       Marks.sweep();
+      // X 是重渲染型 SPA：帖子骨架先到、正文后渲染。
+      // 注入那一刻解析不出正文，unit 会被跳过；只靠 1500ms 轮询就得
+      // 白等下一两轮。所以 DOM 一变就补挂，轮询只作兜底。
+      try {
+        if (!Marks.scheduledSweep) {
+          Marks.scheduledSweep = Utils.throttle(Marks.sweep, CONFIG.MARK_SWEEP_THROTTLE);
+        }
+        // sweep 自己会重写心跳与图标文字；过滤这些节点，避免观察器递归触发 sweep。
+        // 面板内的流式输出同样不计入帖子 DOM 变化。
+        const isSelf = node => {
+          let el = node && (node.nodeType === 1 ? node : node.parentElement);
+          while (el) {
+            if (el.id === 'apa-heartbeat' || el.id === PANEL_ID
+                || el.classList.contains(Marks.MARK_CLASS)) {
+              return true;
+            }
+            el = el.parentElement;
+          }
+          return false;
+        };
+        Marks.observer = new MutationObserver(records => {
+          const outside = records.some(r =>
+            Array.from(r.addedNodes).some(n => !isSelf(n))
+            || Array.from(r.removedNodes).some(n => !isSelf(n))
+          );
+          if (outside) {
+            Marks.scheduledSweep();
+          }
+        });
+        Marks.observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+      } catch (error) {
+        Logger.warn('观察器启动失败:', error);
+      }
       Marks.timer = setInterval(Marks.sweep, CONFIG.SWEEP_INTERVAL);
     },
 
@@ -5384,6 +5447,18 @@
       if (Marks.timer) {
         clearInterval(Marks.timer);
         Marks.timer = null;
+      }
+      if (Marks.scheduledSweep) {
+        Marks.scheduledSweep.cancel();
+        Marks.scheduledSweep = null;
+      }
+      if (Marks.observer) {
+        try {
+          Marks.observer.disconnect();
+        } catch (error) {
+          /* 忽略 */
+        }
+        Marks.observer = null;
       }
     }
   };
